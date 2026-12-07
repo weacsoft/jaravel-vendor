@@ -224,9 +224,6 @@ public class BladeCompiler {
         if (sourceCode.isEmpty()) {
             throw new IOException("源代码不能为空");
         }
-        String codeWithoutCommentsAndStrings = removeCommentsAndStrings(sourceCode);
-        String packageName = extractPackageName(codeWithoutCommentsAndStrings);
-        String fullClassName = packageName.isEmpty() ? className : packageName + "." + className;
         JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
         if (compiler == null) {
             throw new IllegalStateException("无法获取Java编译器，请确保使用JDK而非JRE运行程序");
@@ -234,7 +231,7 @@ public class BladeCompiler {
         DiagnosticCollector<JavaFileObject> diagnostics = new DiagnosticCollector<>();
         try (MemoryFileManager fileManager = new MemoryFileManager(compiler.getStandardFileManager(diagnostics, null, null))) {
             List<JavaFileObject> compilationUnits = new ArrayList<>();
-            compilationUnits.add(new SourceCodeJavaFileObject(fullClassName, sourceCode));
+            compilationUnits.add(new SourceCodeJavaFileObject(className, sourceCode));
             // 必须显式传入 -classpath：以可执行 fat-jar（java -jar app.jar）方式运行时，
             // 依赖类位于 BOOT-INF/lib/*.jar 这类「嵌套 jar」中，javac 的标准文件管理器
             // 读不到它们，System.getProperty("java.class.path") 也只包含最外层 jar，
@@ -260,7 +257,7 @@ public class BladeCompiler {
                 classLoader.getCompiledClasses().put(name, fileManager.getGeneratedClass(name));
             }
         }
-        return fullClassName;
+        return className;
     }
 
     /**
@@ -330,6 +327,7 @@ public class BladeCompiler {
         "empty", "endempty",
         "foreach", "endforeach", "forelse", "endforelse", "for", "endfor",
         "while", "endwhile", "continue", "break",
+        "switch", "case", "default", "endswitch",
         "php", "endphp",
         "include", "includeIf", "includeWhen", "includeUnless",
         "csrf", "method", "json", "route", "asset",
@@ -529,7 +527,6 @@ public class BladeCompiler {
         final String name;        // section/slot 名
         final String writerVar;
         final StringBuilder code = new StringBuilder();
-        String sectionMode = "extend"; // extend | append | overwrite
         // component 专用
         String slotsVar;
         String dataExpr;
@@ -545,9 +542,10 @@ public class BladeCompiler {
 
     /** 控制流栈帧 */
     private static class Frame {
-        final String type;    // if | unless | isset | empty | foreach | forelse | for | while | auth | guest | custom | hasSection
+        final String type;    // if | unless | isset | empty | foreach | forelse | for | while | auth | guest | custom | hasSection | switch
         String closing;       // 关闭时输出的代码
         boolean forelseHasEmpty;
+        String switchVar;     // @switch 时保存被比较值的变量名
 
         Frame(String type, String closing) {
             this.type = type;
@@ -943,7 +941,33 @@ public class BladeCompiler {
                 popFrame(frames, code, templateName, name);
                 return;
             }
+            case "break": {
+                if (findFrame(frames, "switch") != null) {
+                    // @switch 内部的 @break：if/else-if 链不会 fall-through，无需生成代码
+                    return;
+                } else if (args != null && !args.trim().isEmpty()) {
+                    if (findFrame(frames, "foreach") != null || findFrame(frames, "forelse") != null
+                            || findFrame(frames, "for") != null || findFrame(frames, "while") != null) {
+                        code.append("        if (").append(translateExpr(args, templateName).asBoolean())
+                                .append(") { break; }\n");
+                    } else {
+                        throw new IllegalStateException("模板 [" + templateName + "] @break 不在循环或 @switch 内");
+                    }
+                } else {
+                    if (findFrame(frames, "foreach") != null || findFrame(frames, "forelse") != null
+                            || findFrame(frames, "for") != null || findFrame(frames, "while") != null) {
+                        code.append("        if (true) { break; }\n");
+                    } else {
+                        throw new IllegalStateException("模板 [" + templateName + "] @break 不在循环或 @switch 内");
+                    }
+                }
+                return;
+            }
             case "continue": {
+                if (findFrame(frames, "foreach") == null && findFrame(frames, "forelse") == null
+                        && findFrame(frames, "for") == null && findFrame(frames, "while") == null) {
+                    throw new IllegalStateException("模板 [" + templateName + "] @continue 不在循环内");
+                }
                 if (args != null && !args.trim().isEmpty()) {
                     code.append("        if (").append(translateExpr(args, templateName).asBoolean())
                             .append(") { continue; }\n");
@@ -952,13 +976,44 @@ public class BladeCompiler {
                 }
                 return;
             }
-            case "break": {
-                if (args != null && !args.trim().isEmpty()) {
-                    code.append("        if (").append(translateExpr(args, templateName).asBoolean())
-                            .append(") { break; }\n");
-                } else {
-                    code.append("        if (true) { break; }\n");
+
+            /* ---------- @switch（生成 if/else-if 链，对齐 PHP 松散比较语义） ---------- */
+            case "switch": {
+                PhpExpressionTranslator.Expr valExpr = translateExpr(args, templateName);
+                String swVar = nextVar("sw");
+                code.append("        Object ").append(swVar).append(" = ")
+                        .append(valExpr.asObject()).append(";\n");
+                code.append("        if (false) { // switch head\n");
+                Frame f = new Frame("switch", "        }\n");
+                f.switchVar = swVar;
+                frames.push(f);
+                return;
+            }
+            case "case": {
+                Frame swFrame = findFrame(frames, "switch");
+                if (swFrame == null) {
+                    throw new IllegalStateException("模板 [" + templateName + "] @case 不在 @switch 内");
                 }
+                PhpExpressionTranslator.Expr caseExpr = translateExpr(args, templateName);
+                // 闭合前一个分支，开启新的 else-if
+                code.append("        } else if (eq(").append(swFrame.switchVar).append(", ")
+                        .append(caseExpr.asObject()).append(")) {\n");
+                return;
+            }
+            case "default": {
+                Frame swFrame = findFrame(frames, "switch");
+                if (swFrame == null) {
+                    throw new IllegalStateException("模板 [" + templateName + "] @default 不在 @switch 内");
+                }
+                code.append("        } else {\n");
+                return;
+            }
+            case "endswitch": {
+                Frame f = frames.pop();
+                if (!"switch".equals(f.type)) {
+                    throw new IllegalStateException("模板 [" + templateName + "] @endswitch 与 @" + f.type + " 不匹配");
+                }
+                code.append(f.closing);
                 return;
             }
 
@@ -1193,7 +1248,12 @@ public class BladeCompiler {
             return;
         }
 
-        // 理论不可达（tokenizer 已过滤未知指令），回退按原文输出
+        // 动态注册的指令未匹配到已知分支时，按自定义指令处理
+        if (BladeDirectives.hasCondition(name) || BladeDirectives.hasDirective(name)) {
+            code.append("        write(").append(em.writerVar).append(", evalDirective(\"")
+                    .append(escapeJava(name)).append("\"").append(argListCode(args, templateName)).append("));\n");
+            return;
+        }
         emitText(em, tok.raw != null ? tok.raw : "@" + name);
     }
 
@@ -1361,73 +1421,4 @@ public class BladeCompiler {
         return sb.toString();
     }
 
-    /**
-     * 从处理后的源代码中提取包名（已移除注释和字符串）
-     */
-    private String extractPackageName(String processedSourceCode) {
-        Pattern pattern = Pattern.compile("^\\s*package\\s+([\\w.]+)\\s*;");
-        Matcher matcher = pattern.matcher(processedSourceCode);
-        if (matcher.find()) {
-            return matcher.group(1);
-        }
-        return "";
-    }
-
-    /**
-     * 移除源代码中的注释和字符串常量，避免干扰包名解析
-     */
-    private String removeCommentsAndStrings(String sourceCode) {
-        StringBuilder result = new StringBuilder();
-        int length = sourceCode.length();
-        int i = 0;
-        boolean inSingleLineComment = false;
-        boolean inMultiLineComment = false;
-        boolean inString = false;
-        char stringDelimiter = '"';
-
-        while (i < length) {
-            char c = sourceCode.charAt(i);
-            if (!inSingleLineComment && !inMultiLineComment && !inString) {
-                if (c == '/' && i + 1 < length && sourceCode.charAt(i + 1) == '/') {
-                    inSingleLineComment = true;
-                    i += 2;
-                    continue;
-                } else if (c == '/' && i + 1 < length && sourceCode.charAt(i + 1) == '*') {
-                    inMultiLineComment = true;
-                    i += 2;
-                    continue;
-                } else if (c == '"' || c == '\'') {
-                    inString = true;
-                    stringDelimiter = c;
-                    i++;
-                    continue;
-                }
-            } else if (inSingleLineComment) {
-                if (c == '\n' || c == '\r') {
-                    inSingleLineComment = false;
-                }
-                i++;
-                continue;
-            } else if (inMultiLineComment) {
-                if (c == '*' && i + 1 < length && sourceCode.charAt(i + 1) == '/') {
-                    inMultiLineComment = false;
-                    i += 2;
-                    continue;
-                }
-                i++;
-                continue;
-            } else {
-                if (c == stringDelimiter) {
-                    if (i > 0 && sourceCode.charAt(i - 1) != '\\') {
-                        inString = false;
-                    }
-                }
-                i++;
-                continue;
-            }
-            result.append(c);
-            i++;
-        }
-        return result.toString();
-    }
 }

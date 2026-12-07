@@ -2,6 +2,8 @@ package com.weacsoft.jaravel.vendor.wire;
 
 import com.weacsoft.jaravel.vendor.http.controller.response.Response;
 import com.weacsoft.jaravel.vendor.http.controller.response.ResponseBuilder;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.*;
 
@@ -17,6 +19,8 @@ import java.util.*;
  */
 @Deprecated
 public class WireResponse {
+
+    private static final Logger log = LoggerFactory.getLogger(WireResponse.class);
 
     private final Map<String, String> sections = new LinkedHashMap<>();
     private String snapshot = "";
@@ -116,7 +120,9 @@ public class WireResponse {
                     entry.put("html", html);
                     entry.put("id", compId);
                     rendered.add(entry);
-                } catch (Exception ignored) {}
+                } catch (Exception e) {
+                    log.warn("[wire] 临时组件渲染失败: name={}, template={} - {}", name, templateName, e.getMessage());
+                }
             }
             if (!rendered.isEmpty()) {
                 effects.put("components", rendered);

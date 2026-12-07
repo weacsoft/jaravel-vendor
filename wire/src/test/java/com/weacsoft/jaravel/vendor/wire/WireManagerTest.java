@@ -152,4 +152,47 @@ class WireManagerTest {
         assertFalse(result.contains("/api?x=1&y=2"), "原始 & 不应出现");
         assertTrue(result.contains("&amp;"), "应转义为 &amp;");
     }
+
+    @Test
+    void testStripExcludedSectionMarkersSingle() {
+        WireManager.clearExcludedSections();
+        WireManager.addExcludedSections("content");
+        try {
+            String html = "<div><!--wire:section-start:content-->A<!--wire:section-end:content--></div>"
+                    + "<div><!--wire:section-start:sidebar-->B<!--wire:section-end:sidebar--></div>";
+            String result = WireManager.stripExcludedSectionMarkers(html);
+            assertFalse(result.contains("wire:section-start:content"), "排除项标记应被移除");
+            assertFalse(result.contains("wire:section-end:content"), "排除项标记应被移除");
+            assertTrue(result.contains("A"), "内容应保留");
+            assertTrue(result.contains("wire:section-start:sidebar"), "非排除项标记应保留");
+        } finally {
+            WireManager.clearExcludedSections();
+        }
+    }
+
+    @Test
+    void testStripExcludedSectionMarkersMultiple() {
+        WireManager.clearExcludedSections();
+        WireManager.addExcludedSections("alpha", "beta");
+        try {
+            String html = "<!--wire:section-start:alpha-->A<!--wire:section-end:alpha-->"
+                    + "<!--wire:section-start:beta-->B<!--wire:section-end:beta-->"
+                    + "<!--wire:section-start:gamma-->C<!--wire:section-end:gamma-->";
+            String result = WireManager.stripExcludedSectionMarkers(html);
+            assertFalse(result.contains("alpha"), "第一个排除项的全部标记应被移除");
+            assertFalse(result.contains("beta"), "第二个排除项的全部标记应被移除");
+            assertTrue(result.contains("C"), "未排除项内容应保留");
+            assertTrue(result.contains("gamma"), "未排除项标记应保留");
+        } finally {
+            WireManager.clearExcludedSections();
+        }
+    }
+
+    @Test
+    void testStripExcludedSectionMarkersNoExclusions() {
+        WireManager.clearExcludedSections();
+        String html = "<!--wire:section-start:content-->A<!--wire:section-end:content-->";
+        String result = WireManager.stripExcludedSectionMarkers(html);
+        assertEquals(html, result, "无排除项时不应修改 HTML");
+    }
 }

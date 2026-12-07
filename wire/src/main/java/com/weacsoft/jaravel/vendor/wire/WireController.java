@@ -439,7 +439,9 @@ public abstract class WireController {
                 if (wireBody == null || wireBody.isEmpty()) {
                     wireBody = request.get("wire_body", "");
                 }
-            } catch (Exception ignored) {}
+            } catch (Exception e) {
+                log.warn("[wire] 读取 wire_body 参数失败: {}", e.getMessage());
+            }
 
             // 传统表单提交（无 wire_body）：mount → save → redirect
             if (wireBody == null || wireBody.isEmpty()) {

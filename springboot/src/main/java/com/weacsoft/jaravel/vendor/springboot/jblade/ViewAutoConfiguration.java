@@ -58,9 +58,6 @@ public class ViewAutoConfiguration {
     @Value("${jaravel.view.suffix:.blade.java}")
     private String suffix;
 
-    @Value("${jaravel.view.asset-url-prefix:/static}")
-    private String assetUrlPrefix;
-
     @Bean
     public ViewManager viewManager(ConfigurableListableBeanFactory beanFactory,
                                    ObjectProvider<CacheManager> cacheManagerProvider) {
@@ -88,7 +85,7 @@ public class ViewAutoConfiguration {
         if (!hasDeclared) {
             log.warn("[view] 未声明任何 View 实现，回退注册 Blade（运行时编译模式）");
             CacheStore cacheStore = resolveCacheStore(cacheManagerProvider);
-            BladeView fallback = BladeView.runtime("blade", templateDir, suffix, cacheStore, assetUrlPrefix);
+            BladeView fallback = BladeView.runtime("blade", templateDir, suffix, cacheStore);
             manager.register(fallback);
         } else if (annotatedDefault != null) {
             manager.setAnnotatedDefault(annotatedDefault);

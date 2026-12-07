@@ -27,7 +27,7 @@ public class JbladePublishableConfig implements PublishableConfig {
 
     @Override
     public String description() {
-        return "Blade 模板引擎配置（模板目录、后缀、默认视图实现、静态资源前缀）";
+        return "Blade 模板引擎配置（模板目录、后缀、默认视图实现）";
     }
 
     @Override
@@ -53,7 +53,6 @@ public class JbladePublishableConfig implements PublishableConfig {
                  *     default: ""                    # 默认激活的 View 实现名，留空按注解/回退判定
                  *     template-dir: templates        # 模板根目录，默认 templates
                  *     suffix: .blade.java            # 模板文件后缀，默认 .blade.java
-                 *     asset-url-prefix: /static      # 静态资源 URL 前缀，默认 /static
                  * </pre>
                  *
                  * <h3>说明</h3>
@@ -83,8 +82,6 @@ public class JbladePublishableConfig implements PublishableConfig {
                                 environment.getProperty("jaravel.view.template-dir", "templates"));
                         metadata.put("jaravel.view.suffix",
                                 environment.getProperty("jaravel.view.suffix", ".blade.java"));
-                        metadata.put("jaravel.view.asset-url-prefix",
-                                environment.getProperty("jaravel.view.asset-url-prefix", "/static"));
                         return metadata;
                     }
                 }

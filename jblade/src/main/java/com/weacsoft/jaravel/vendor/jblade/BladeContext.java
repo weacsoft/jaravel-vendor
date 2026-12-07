@@ -6,7 +6,6 @@ import java.util.Deque;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.Stack;
 import java.util.function.Consumer;
 
 public class BladeContext {
@@ -19,17 +18,10 @@ public class BladeContext {
     private final Map<String, Object> variables;
     private final Map<String, String> sections;
     private final Map<String, Consumer<Writer>> sectionRenderers;
-    private final Stack<String> sectionStack;
     private final Map<String, Object> componentData;
     private final Map<String, String> componentSlots;
-    private StringBuilder currentSectionContent;
     private String parentTemplate;
-    private final java.util.LinkedHashSet<String> yieldedNames;
-    private boolean inSection;
     private String currentComponent;
-    private String currentSlot;
-    private StringBuilder currentSlotContent;
-    private boolean inSlot;
 
     /** 收集的外部资源(assets),按模板名为 key,保证同模板只收集一次 */
     private final Map<String, String> collectedAssets;
@@ -40,14 +32,8 @@ public class BladeContext {
         this.variables = new HashMap<>();
         this.sections = new HashMap<>();
         this.sectionRenderers = new HashMap<>();
-        this.sectionStack = new Stack<>();
-        this.currentSectionContent = new StringBuilder();
-        this.inSection = false;
         this.componentData = new HashMap<>();
         this.componentSlots = new HashMap<>();
-        this.currentSlotContent = new StringBuilder();
-        this.inSlot = false;
-        this.yieldedNames = new java.util.LinkedHashSet<>();
         this.collectedAssets = new LinkedHashMap<>();
         this.collectedScripts = new LinkedHashMap<>();
     }
@@ -141,51 +127,13 @@ public class BladeContext {
         variables.clear();
         sections.clear();
         sectionRenderers.clear();
-        sectionStack.clear();
         componentData.clear();
         componentSlots.clear();
-        yieldedNames.clear();
-        currentSectionContent = new StringBuilder();
         parentTemplate = null;
-        inSection = false;
         currentComponent = null;
-        currentSlot = null;
-        currentSlotContent = new StringBuilder();
-        inSlot = false;
         loopStack.clear();
         collectedAssets.clear();
         collectedScripts.clear();
-    }
-
-    public void startSection(String name) {
-        sectionStack.push(name);
-        currentSectionContent = new StringBuilder();
-        inSection = true;
-    }
-
-    public void appendSectionContent(String content) {
-        if (inSection) {
-            currentSectionContent.append(content);
-        }
-    }
-
-    public void endSection() {
-        if (!sectionStack.isEmpty()) {
-            String name = sectionStack.pop();
-            sections.put(name, currentSectionContent.toString());
-            inSection = !sectionStack.isEmpty();
-            if (inSection) {
-                // 回到外层 section 时，继续往「外层 + 内层已写入内容」上追加；
-                // 外层若此前未产生内容则为空字符串
-                String outer = sections.get(sectionStack.peek());
-                currentSectionContent = new StringBuilder(
-                        outer != null ? outer : currentSectionContent);
-            }
-        }
-    }
-
-    public String getCurrentSectionName() {
-        return sectionStack.isEmpty() ? null : sectionStack.peek();
     }
 
     public String getParentTemplate() {
@@ -196,44 +144,9 @@ public class BladeContext {
         this.parentTemplate = parentTemplate;
     }
 
-    /**
-     * 记录一个 @yield 区域名（渲染时由 yieldSection 调用，用于在编译期分析模板继承/区块关系）。
-     *
-     * @param name yield 区域名
-     */
-    public void recordYield(String name) {
-        if (name != null && !name.isEmpty()) {
-            yieldedNames.add(name);
-        }
-    }
-
-    /**
-     * 取得本模板（含继承链）渲染时实际输出的所有 @yield 区域名。
-     *
-     * @return yield 区域名集合（有序）
-     */
-    public java.util.LinkedHashSet<String> getYieldedNames() {
-        return yieldedNames;
-    }
-
-    public boolean isInSection() {
-        return inSection;
-    }
-
-    public String getCurrentSectionContent() {
-        return currentSectionContent.toString();
-    }
-
-    public void setCurrentSectionContent(String content) {
-        currentSectionContent = new StringBuilder(content);
-    }
-
     public void startComponent(String componentName) {
         this.currentComponent = componentName;
         this.componentSlots.clear();
-        this.currentSlot = null;
-        this.currentSlotContent = new StringBuilder();
-        this.inSlot = false;
     }
 
     public void endComponent() {
@@ -260,27 +173,6 @@ public class BladeContext {
         componentData.clear();
     }
 
-    public void startSlot(String slotName) {
-        this.currentSlot = slotName;
-        this.currentSlotContent = new StringBuilder();
-        this.inSlot = true;
-    }
-
-    public void endSlot() {
-        if (currentSlot != null && inSlot) {
-            componentSlots.put(currentSlot, currentSlotContent.toString());
-            currentSlot = null;
-            currentSlotContent = new StringBuilder();
-            inSlot = false;
-        }
-    }
-
-    public void appendSlotContent(String content) {
-        if (inSlot) {
-            currentSlotContent.append(content);
-        }
-    }
-
     public String getSlot(String slotName) {
         return componentSlots.get(slotName);
     }
@@ -294,14 +186,6 @@ public class BladeContext {
 
     public Map<String, String> getComponentSlots() {
         return componentSlots;
-    }
-
-    public boolean isInSlot() {
-        return inSlot;
-    }
-
-    public String getCurrentSlot() {
-        return currentSlot;
     }
 
     /* ==================== @assets / @script 收集 ==================== */

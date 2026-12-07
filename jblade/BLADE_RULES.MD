@@ -1,9 +1,9 @@
 # jblade 模板语法规则全集（BLADE_RULES.MD）
 
 > 本文档是 jaravel 框架 `jblade` 模块（`com.weacsoft.jaravel.vendor.jblade`）的**权威语法规则规范**，
-> 面向 IntelliJ IDEA 插件开发者，涵盖 `.jblade` 模板文件的编辑提示、跳转、校验所需的全部语义。
+> 面向 IntelliJ IDEA 插件开发者，涵盖 `.blade.java` 模板文件的编辑提示、跳转、校验所需的全部语义。
 >
-> **最后更新**：2026-08-06 | 对应源码：`jaravel-vendor/jblade/src/main/java/.../jblade/`（63 个 .java 文件）
+> **最后更新**：2026-12-07 | 对应源码：`jaravel-vendor/jblade/src/main/java/.../jblade/`（21 个 .java 文件）
 
 ---
 
@@ -37,17 +37,17 @@
 
 | 项 | 约定 |
 |---|---|
-| 文件后缀 | `.jblade`（`BladeCompiler.DEFAULT_SUFFIX`，可在 yml 中覆盖） |
+| 文件后缀 | `.blade.java`（`BladeCompiler.DEFAULT_SUFFIX`，可在 yml 中覆盖） |
 | 文件编码 | UTF-8 |
 | 典型存放位置 | `src/main/resources/templates/` 或运行时进程 CWD 下的 `templates/` |
-| IDE 识别 | `.jblade` 是**独立后缀**，IntelliJ IDEA 不会自动识别为 Java 或 HTML。插件应将其注册为 **"Blade 模板"** 语言文件类型，**以 HTML 语法树为主**，再叠加 Blade 指令的自定义高亮 |
+| IDE 识别 | `.blade.java` 后缀使常见 IDE（如 IntelliJ IDEA）将其识别为 Java 相关文件，从而在模板内提供部分代码提示与语法高亮。插件可进一步注册为 **"Blade 模板"** 语言文件类型，**以 HTML 语法树为主**，再叠加 Blade 指令的自定义高亮 |
 | 语言本质 | **HTML 为主，Blade 指令嵌入其中**。模板文件是 HTML 结构 + PHP 风格表达式（`{{ }}`、`{!! !!}`）+ Blade 指令（`@extends`、`@foreach` 等）。不是 Java 源码，编译前会被 BladeCompiler 完全替换为生成的 Java 类 |
 | 包声明 | 编译生成的 Java 类**不含 `package` 声明**（默认包）。模板源码中也不应出现 `package` 关键字 |
 | 不可写入的内容 | 模板文件**不是**合法 Java 源码，任何模板内的 Java import / class 声明均无效 |
 
 **插件文件关联约定**：
 
-- 插件应把 `.jblade` 文件注册为 **"Blade 模板"** 语言文件类型，**以 HTML 语法树为主**（支持 HTML 标签折叠、属性提示、标签补全等），再叠加 Blade 指令的自定义高亮与导航。
+- 插件可把 `.blade.java` 文件注册为 **"Blade 模板"** 语言文件类型，**以 HTML 语法树为主**（支持 HTML 标签折叠、属性提示、标签补全等），再叠加 Blade 指令的自定义高亮与导航。
 - 模板文件中 `{{ }}`、`{!! !!}`、`{{-- --}}`、`@xxx` 等 Blade 语法**不被 HTML 或 Java 语法树识别**，插件需自行解析并在适当位置插入高亮/导航/补全。
 
 
@@ -61,13 +61,13 @@
 templatePath = templateDir + File.separator + templateName.replace(".", File.separator) + suffix
 ```
 
-**示例**（`templateDir = "templates"`，`suffix = ".jblade"`）：
+**示例**（`templateDir = "templates"`，`suffix = ".blade.java"`）：
 
 | 模板名 | 文件系统路径（Windows） | classpath 资源路径 |
 |---|---|---|
-| `welcome` | `templates\welcome.jblade` | `templates/welcome.jblade` |
-| `docs.index` | `templates\docs\index.jblade` | `templates/docs/index.jblade` |
-| `layouts.mdui.pageinator` | `templates\layouts\mdui\pageinator.jblade` | `templates/layouts/mdui/pageinator.jblade` |
+| `welcome` | `templates\welcome.blade.java` | `templates/welcome.blade.java` |
+| `docs.index` | `templates\docs\index.blade.java` | `templates/docs/index.blade.java` |
+| `layouts.mdui.pageinator` | `templates\layouts\mdui\pageinator.blade.java` | `templates/layouts/mdui/pageinator.blade.java` |
 
 ### 2.2 查找顺序
 
@@ -257,7 +257,7 @@ jblade 的布局继承机制与 Laravel 完全等价，支持**不限层级的�
 ### 5.4 多级继承示例
 
 ```blade
-<!-- layouts/base.jblade -->
+<!-- layouts/base.blade.java -->
 <html>
 <head><title>@yield('title', '默认标题')</title></head>
 <body>
@@ -268,7 +268,7 @@ jblade 的布局继承机制与 Laravel 完全等价，支持**不限层级的�
 ```
 
 ```blade
-<!-- layouts/mdui.jblade -->
+<!-- layouts/mdui.blade.java -->
 @extends('layouts.base')
 @section('nav')
   @parent
@@ -277,7 +277,7 @@ jblade 的布局继承机制与 Laravel 完全等价，支持**不限层级的�
 ```
 
 ```blade
-<!-- page/index.jblade -->
+<!-- page/index.blade.java -->
 @extends('layouts.mdui')
 @section('title', '首页')
 @section('content')
@@ -376,6 +376,43 @@ getContext().popLoop();
 ```
 
 编译为：`if (toBoolean(expr)) { continue; }` 或 `if (true) { continue; }`。
+
+**上下文校验**：`@continue` / `@break`（无条件形式）必须位于 `@foreach` / `@forelse` / `@for` / `@while` 循环块内，否则编译报错；位于 `@switch` 块内的 `@break` 为空操作（见 §6.6）。
+
+### 6.6 @switch / @case / @default 指令
+
+```blade
+@switch ($status)
+    @case ('active')
+        激活
+        @break
+    @case ('inactive')
+        未激活
+        @break
+    @default
+        未知状态
+@endswitch
+```
+
+编译为 if/else-if 链（对齐 PHP 松散比较语义）：
+
+```java
+Object __sw0 = status;
+if (false) { // switch head
+} else if (eq(__sw0, "active")) {
+    // 激活
+} else if (eq(__sw0, "inactive")) {
+    // 未激活
+} else {
+    // 未知状态
+}
+```
+
+**语义说明**：
+- `@case` 使用 `eq()`（PHP 松散比较）而非 Java `==`，与 Laravel Blade 的 `==` 比较语义一致
+- `@break` 在 `@switch` 内为**空操作**（if/else-if 链天然不 fall-through），保留以兼容 Laravel 模板写法
+- `@default` 生成 `else` 分支，必须位于所有 `@case` 之后
+- `@case` / `@default` / `@break` 必须在 `@switch ... @endswitch` 块内使用，否则编译报错
 
 
 ## 7. 循环与 $loop
@@ -704,11 +741,10 @@ WireOutlet 中间件检测到已有 `wire:outlet` 标记时不重复注入。
 | 配置 key | 类型 | 默认值 | 说明 |
 |---|---|---|---|
 | `jaravel.view.template-dir` | String | `templates` | 模板根目录（classpath 相对路径） |
-| `jaravel.view.suffix` | String | `.jblade` | 模板文件后缀 |
+| `jaravel.view.suffix` | String | `.blade.java` | 模板文件后缀 |
 | `jaravel.view.default` | String | `""` | 激活的 View 实现名；空则按注解/回退判定 |
-| `jaravel.view.asset-url-prefix` | String | `/static` | 静态资源 URL 前缀（**不影响 `@asset`**，见 §11） |
 
-**发布配置**：`artisan vendor:publish --tag=jblade` 生成 `JbladeConfig`，内含上述 4 个 key。
+**发布配置**：`artisan vendor:publish --tag=jblade` 生成 `JbladeConfig`，内含上述 3 个 key。
 
 **不存在的配置**：
 - **无**缓存开关（一级内存缓存始终启用）
@@ -806,7 +842,7 @@ BladeEngine engine = BladeEngine.fromPrecompiledClasses("path/to/classes");
 ```bash
 java -cp ... BladePrecompilerMain \
   --template-dir=templates \
-  [--suffix=.jblade] \
+  [--suffix=.blade.java] \
   [--output-dir=precompiled] \
   [--mode=packaged|classes] \
   [--package-name=templates] \
@@ -847,7 +883,8 @@ java -cp ... BladePrecompilerMain \
 | 循环嵌套不匹配 | `@endforelse` 与 `@foreach`/`@forelse` 不匹配 | `模板 [name] @endforelse 与 @type 不匹配` |
 | @for 参数错误 | 非三段式 | `模板 [name] @for 参数格式错误: args` |
 | @foreach 格式错误 | 不满足正则 | `模板 [name] @foreach 参数格式错误: args` |
-| 循环控制外 continue/break | （无校验，允许） | — |
+| 循环控制外 continue/break | `@continue`/`@break` 不在循环或 `@switch` 内 | `模板 [name] @continue 不在循环内` / `模板 [name] @break 不在循环或 @switch 内` |
+| @case/@default 位置错误 | 不在 `@switch` 块内 | `模板 [name] @case 不在 @switch 内` / `模板 [name] @default 不在 @switch 内` |
 
 ### 17.2 指令位置错误
 
@@ -900,16 +937,16 @@ java -cp ... BladePrecompilerMain \
 ### 18.1 模板名中的点号
 
 - `templateName.replace(".", File.separator)` 是**字面量全量替换**
-- 模板名 `foo.bar.baz` → 路径 `foo/bar/baz.jblade`
+- 模板名 `foo.bar.baz` → 路径 `foo/bar/baz.blade.java`
 - **禁止**在模板名/文件名中使用额外的点（除目录分隔外）
 
-### 18.2 @asset 不使用 BladeAssetHelper
+### 18.2 @asset 不附加静态资源前缀
 
-`@asset('path')` **不**调用 `BladeAssetHelper.url()`，等价于 `url('path')`。
+`@asset('path')` 等价于 `url('path')`，按根路径拼接，不附加任何静态资源前缀。
 
-- `jaravel.view.asset-url-prefix` 配置项**实质上是未生效的配置**（除非应用自行注册 `BladeFunctions.register("asset", ...)`）
 - `@asset('css/app.css')` → `/css/app.css`（**不加 `/static` 前缀**）
-- `BladeAssetHelper` 的 Javadoc 是过时的文档
+- 若希望资源 URL 带统一前缀（如 `/static/css/app.css`），请在路径中显式写出前缀，并保证该前缀与 `StaticResourceRoute` 的 `urlPrefix` 一致
+- 如需自定义 `@asset` 行为，可通过 `BladeFunctions.register("asset", ...)` 注册自定义实现
 
 ### 18.3 文件系统查找根是进程 CWD
 
@@ -962,7 +999,7 @@ java -cp ... BladePrecompilerMain \
 ### 18.10 插件应忽略的生成目录/文件
 
 ```
-**/target/**                       (Maven 会把 .jblade 复制到 target/classes/templates/)
+**/target/**                       (Maven 会把 .blade.java 复制到 target/classes/templates/)
 **/storage/framework/views/**      (view:cache 产物)
 **/precompiled/**                  (CLI 默认输出)
 **/*.jblade.zip
@@ -1018,7 +1055,7 @@ public class Blade_<templateName> extends BladeTemplate {
 - 自动导入：`com.weacsoft.jaravel.vendor.jblade.*`, `java.io.*`, `java.util.*`, `java.util.function.*`
 ## 19. IDE Ctrl+Click 跳转规范
 
-插件需要支持在 `.jblade` 模板中按住 **Ctrl（或 Cmd）+ 点击** 跳转到目标文件。以下是所有支持跳转的指令及目标解析规则。
+插件需要支持在 `.blade.java` 模板中按住 **Ctrl（或 Cmd）+ 点击** 跳转到目标文件。以下是所有支持跳转的指令及目标解析规则。
 
 ### 19.1 跳转指令总览
 
@@ -1041,12 +1078,12 @@ public class Blade_<templateName> extends BladeTemplate {
 1. 提取模板名（去除引号）
 2. 按 §2.1 映射公式转换为文件系统路径
 3. 在以下位置查找目标文件：
-   - `<contentRoot>/src/main/resources/<template-dir>/template/name.jblade`
+   - `<contentRoot>/src/main/resources/<template-dir>/template/name.blade.java`
    - 若项目根为 CWD，同时支持 `resources/<template-dir>/...`
 4. 高亮显示：跳转到该文件
 
 **编辑器提示**：
-- 提供 **模板名补全**：扫描 `<template-dir>/` 下所有 `.jblade` 文件，列出可用模板名
+- 提供 **模板名补全**：扫描 `<template-dir>/` 下所有 `.blade.java` 文件，列出可用模板名
 - 支持 **部分匹配**：输入 `layout` 时显示 `layouts.app`、`layouts.base` 等
 - 标注 **继承链层级**：在补全结果中标注当前模板继承自哪个父模板
 
@@ -1086,17 +1123,17 @@ public class Blade_<templateName> extends BladeTemplate {
 ```
 1. 提取模板名（去除前后引号）
 2. 将 '.' 替换为 File.separator
-3. 拼接后缀：path + suffix（默认 .jblade）
+3. 拼接后缀：path + suffix（默认 .blade.java）
 4. 在以下位置按顺序查找：
-   a. <contentRoot>/src/main/resources/<template-dir>/<path>.jblade
-   b. <contentRoot>/resources/<template-dir>/<path>.jblade
-   c. classpath: <template-dir>/<path>.jblade
+   a. <contentRoot>/src/main/resources/<template-dir>/<path>.blade.java
+   b. <contentRoot>/resources/<template-dir>/<path>.blade.java
+   c. classpath: <template-dir>/<path>.blade.java
 5. 返回找到的第一个文件路径
 ```
 
 **插件实现注意**：
-- 模板名 `foo.bar.baz` → 文件 `foo/bar/baz.jblade`
-- 后缀可能通过 `jaravel.view.suffix` 配置，插件应读取配置或默认 `.jblade`
+- 模板名 `foo.bar.baz` → 文件 `foo/bar/baz.blade.java`
+- 后缀可能通过 `jaravel.view.suffix` 配置，插件应读取配置或默认 `.blade.java`
 - 若找不到目标文件，**不报错**，仅不显示跳转（与运行时行为一致）
 
 ### 19.6 @yield 悬停提示
@@ -1154,7 +1191,7 @@ public class Blade_<templateName> extends BladeTemplate {
 - [ ] `@extends` 参数非字面量
 
 ### 20.5 文件关联
-- [ ] `.jblade` 文件类型关联为 **"Blade 模板"**
+- [ ] `.blade.java` 文件类型关联为 **"Blade 模板"**
 - [ ] 默认语言模式为 **HTML**（主语言）
 - [ ] Blade 指令叠加为嵌入式语言
 
