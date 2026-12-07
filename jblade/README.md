@@ -112,7 +112,6 @@ com.weacsoft.jaravel.vendor
 │   ├── BladeContext             // 执行上下文（变量/Section/组件）
 │   ├── BladeFunctions           // 自定义 Blade 函数注册表
 │   ├── BladeDirectives          // 自定义 Blade 指令注册表
-│   ├── BladeAssetHelper         // 静态资源 URL 生成
 │   ├── LoopHelper               // 循环辅助（$loop 变量）
 │   ├── PhpExpressionTranslator  // PHP 表达式翻译器
 │   ├── ViewFacade               // 视图门面（bind/unbind）
@@ -1184,7 +1183,7 @@ jaravel:
 
 #### 最小可工作示例
 
-路由组（Web 已挂 `VerifyCsrfToken` 的页面模板）：
+路由组（已注册 `VerifyCsrfToken` 中间件的页面模板）：
 
 ```blade
 <form method="POST" action="{{ route('admin.login') }}">

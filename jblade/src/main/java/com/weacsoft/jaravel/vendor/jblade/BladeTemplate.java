@@ -16,6 +16,8 @@ public abstract class BladeTemplate {
     public static final String WIRE_SECTION_START_PREFIX = "<!--wire:section-start:";
     public static final String WIRE_SECTION_END_PREFIX = "<!--wire:section-end:";
 
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(BladeTemplate.class);
+
     protected BladeContext context;
     private BladeEngine engine;
     private volatile boolean initialized = false;
@@ -210,12 +212,17 @@ public abstract class BladeTemplate {
 
     /**
      * 获取旧输入值，对齐 PHP old('key')。
-     * Phase 7 迁移完整逻辑后实现。
+     * <p>
+     * 解析顺序：BladeFunctions 注册的 "old" 函数 → session 中的同名键 → 空字符串。
      * @param key 输入键
-     * @return 空字符串（占位）
+     * @return 旧输入值；不存在时为空字符串
      */
     protected String old(String key) {
-        return "";
+        Object val = BladeFunctions.callOrDefault("old", null, key);
+        if (val == null) {
+            val = session(key);
+        }
+        return val != null ? val.toString() : "";
     }
 
     /**
@@ -439,7 +446,12 @@ public abstract class BladeTemplate {
             return true;
         }
         if (obj instanceof String) {
-            return ((String) obj).isEmpty();
+            String s = (String) obj;
+            // PHP empty("0") === true
+            return s.isEmpty() || "0".equals(s);
+        }
+        if (obj.getClass().isArray()) {
+            return java.lang.reflect.Array.getLength(obj) == 0;
         }
         if (obj instanceof Collection) {
             return ((Collection<?>) obj).isEmpty();
@@ -512,7 +524,18 @@ public abstract class BladeTemplate {
             return "null";
         }
         if (obj instanceof String) {
-            return "\"" + ((String) obj).replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
+            return "\"" + escapeJsonString((String) obj) + "\"";
+        }
+        if (obj.getClass().isArray()) {
+            int len = java.lang.reflect.Array.getLength(obj);
+            StringBuilder sb = new StringBuilder("[");
+            for (int i = 0; i < len; i++) {
+                if (i > 0) {
+                    sb.append(",");
+                }
+                sb.append(toJson(java.lang.reflect.Array.get(obj, i)));
+            }
+            return sb.append("]").toString();
         }
         if (obj instanceof Map) {
             StringBuilder sb = new StringBuilder("{");
@@ -542,6 +565,32 @@ public abstract class BladeTemplate {
     }
 
     /**
+     * JSON 字符串转义（处理反斜杠、引号及控制字符）。
+     */
+    private static String escapeJsonString(String s) {
+        StringBuilder sb = new StringBuilder(s.length() + 16);
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            switch (c) {
+                case '\\': sb.append("\\\\"); break;
+                case '"':  sb.append("\\\""); break;
+                case '\n': sb.append("\\n"); break;
+                case '\r': sb.append("\\r"); break;
+                case '\t': sb.append("\\t"); break;
+                case '\b': sb.append("\\b"); break;
+                case '\f': sb.append("\\f"); break;
+                default:
+                    if (c < 0x20) {
+                        sb.append(String.format("\\u%04x", (int) c));
+                    } else {
+                        sb.append(c);
+                    }
+            }
+        }
+        return sb.toString();
+    }
+
+    /**
      * 计数，对齐 PHP count($var)。
      * @param obj 集合或数组
      * @return 元素数量
@@ -556,8 +605,8 @@ public abstract class BladeTemplate {
         if (obj instanceof Map) {
             return ((Map<?, ?>) obj).size();
         }
-        if (obj instanceof Object[]) {
-            return ((Object[]) obj).length;
+        if (obj.getClass().isArray()) {
+            return java.lang.reflect.Array.getLength(obj);
         }
         return 1;
     }
@@ -776,9 +825,9 @@ public abstract class BladeTemplate {
             // 兼容旧组件插槽命名（"$slot"）
             val = context.getVariable("$" + name);
         }
-        // strictMode: 未定义的变量输出 warning
+        // strictMode: 未定义变量时记录告警
         if (val == null && JbladeConfig.strictMode) {
-            System.out.println("[jblade warning] 未定义变量: $" + name);
+            log.warn("未定义变量: ${}", name);
         }
         return val;
     }
@@ -857,14 +906,56 @@ public abstract class BladeTemplate {
     }
 
     /**
+     * @append：将内容追加到同名 section 已有内容之后（Laravel {@code @append} 语义）。
+     * <p>
+     * 若该 section 尚不存在，行为等同于 {@link #registerSection}。
+     */
+    protected void registerSectionAppend(String name, String content) {
+        String existing = context.getSection(name);
+        if (existing == null) {
+            registerSection(name, content);
+            return;
+        }
+        context.setSection(name, existing + content);
+        context.setSectionRenderer(name, w -> {
+            try {
+                String c = context.yieldSection(name);
+                if (c != null) {
+                    w.write(c);
+                }
+            } catch (Exception ex) {
+                throw new RuntimeException("渲染 section 失败: " + name, ex);
+            }
+        });
+    }
+
+    /**
+     * @overwrite：以当前内容整体替换同名 section（Laravel {@code @overwrite} 语义）。
+     * <p>
+     * 与 {@code @append} 相反，替换时丢弃父模板同名 section 中的原有内容
+     * （包括其中的 {@code @parent} 占位符合并结果）。
+     */
+    protected void registerSectionOverwrite(String name, String content) {
+        context.setSection(name, content);
+        context.setSectionRenderer(name, w -> {
+            try {
+                String c = context.yieldSection(name);
+                if (c != null) {
+                    w.write(c);
+                }
+            } catch (Exception ex) {
+                throw new RuntimeException("渲染 section 失败: " + name, ex);
+            }
+        });
+    }
+
+    /**
      * @yield：输出 section 内容或默认值。
      * wire 分段标记无条件输出：Wire 透明导航依赖 DOM 中的
      * {@code <!--wire:section-start:NAME-->} / {@code <!--wire:section-end:NAME-->}
      * 注释作为局部替换锚点，直接访问请求同样携带这些标记（注释不影响渲染）。
      */
     protected void yieldSection(Writer writer, String name, Object defaultValue) throws Exception {
-        // 记录 yield 区域名，供编译期区域分析使用
-        context.recordYield(name);
         // 标记无条件输出（见 javadoc）；__wire_mode 仅用于服务端 WireMiddleware 抽取 diff，不控制标记本身。
         writer.write(WIRE_SECTION_START_PREFIX + name + "-->");
         String content = context.yieldSection(name);
@@ -1046,7 +1137,7 @@ public abstract class BladeTemplate {
                 return list.get(idx);
             }
             if (JbladeConfig.strictMode) {
-                System.out.println("[jblade warning] 数组越界: [" + key + "]");
+                log.warn("数组越界: [{}]", key);
             }
             return null;
         }
@@ -1056,7 +1147,7 @@ public abstract class BladeTemplate {
                 return java.lang.reflect.Array.get(obj, idx);
             }
             if (JbladeConfig.strictMode) {
-                System.out.println("[jblade warning] 数组越界: [" + key + "]");
+                log.warn("数组越界: [{}]", key);
             }
             return null;
         }
@@ -1236,7 +1327,9 @@ public abstract class BladeTemplate {
     protected String number_format(Object num, Object... decimals) {
         int dec = decimals != null && decimals.length > 0 ? intval(decimals[0]) : 0;
         java.math.BigDecimal d = toNumber(num).setScale(dec, java.math.RoundingMode.HALF_UP);
-        java.text.DecimalFormat df = new java.text.DecimalFormat();
+        java.text.DecimalFormat df = new java.text.DecimalFormat(
+                "#,##0" + (dec > 0 ? "." + "0".repeat(dec) : ""),
+                java.text.DecimalFormatSymbols.getInstance(java.util.Locale.ROOT));
         df.setGroupingSize(3);
         df.setMinimumFractionDigits(dec);
         df.setMaximumFractionDigits(dec);
@@ -1244,11 +1337,11 @@ public abstract class BladeTemplate {
     }
 
     protected String strtoupper(Object s) {
-        return s == null ? "" : s.toString().toUpperCase();
+        return s == null ? "" : s.toString().toUpperCase(java.util.Locale.ROOT);
     }
 
     protected String strtolower(Object s) {
-        return s == null ? "" : s.toString().toLowerCase();
+        return s == null ? "" : s.toString().toLowerCase(java.util.Locale.ROOT);
     }
 
     protected String ucfirst(Object s) {

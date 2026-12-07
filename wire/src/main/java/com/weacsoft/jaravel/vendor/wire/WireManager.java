@@ -215,9 +215,9 @@ public class WireManager {
             }
             pattern.append("<!--wire:section-start:")
                     .append(java.util.regex.Pattern.quote(name))
-                    .append("-->")
-                    .append('|')
-                    .append("<!--wire:section-end:")
+                    .append("-->");
+            pattern.append('|');
+            pattern.append("<!--wire:section-end:")
                     .append(java.util.regex.Pattern.quote(name))
                     .append("-->");
         }

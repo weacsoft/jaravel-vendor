@@ -1,7 +1,6 @@
 package com.weacsoft.jaravel.vendor.jblade.view;
 
 import com.weacsoft.jaravel.vendor.core.view.View;
-import com.weacsoft.jaravel.vendor.jblade.BladeAssetHelper;
 import com.weacsoft.jaravel.vendor.jblade.BladeEngine;
 import com.weacsoft.jaravel.vendor.jblade.PrecompiledTemplateLoader;
 import com.weacsoft.jaravel.vendor.utils.memory.MemoryClassLoader;
@@ -61,12 +60,10 @@ public class BladeView implements View {
      * @param templateDir  模板目录（classpath 下）
      * @param suffix       模板后缀
      * @param engine       已填充预编译数据的 BladeEngine
-     * @param urlPrefix    静态资源前缀（写入 BladeAssetHelper）
      * @return BladeView
      */
     public static BladeView precompiledPackage(String name, String templateDir, String suffix,
-                                               BladeEngine engine, String urlPrefix) {
-        BladeAssetHelper.setUrlPrefix(urlPrefix);
+                                               BladeEngine engine) {
         return new BladeView(name, engine);
     }
 
@@ -80,13 +77,11 @@ public class BladeView implements View {
      * @param templateDir 模板目录
      * @param suffix      模板后缀
      * @param zipPath     classpath 下的 zip 路径（如 {@code classpath:templates.jblade.zip}）
-     * @param urlPrefix   静态资源前缀
      * @return BladeView
      * @throws Exception 加载失败时抛出
      */
     public static BladeView precompiledPackageFromResource(String name, String templateDir, String suffix,
-                                                            String zipPath, String urlPrefix) throws Exception {
-        BladeAssetHelper.setUrlPrefix(urlPrefix);
+                                                            String zipPath) throws Exception {
         MemoryClassLoader loader = new MemoryClassLoader();
         BladeEngine engine = new BladeEngine(templateDir, suffix, null, loader);
         try (InputStream is = Thread.currentThread().getContextClassLoader().getResourceAsStream(
@@ -109,13 +104,10 @@ public class BladeView implements View {
      * @param templateDir  模板目录（classpath 下）
      * @param suffix       模板后缀
      * @param cacheStore   编译缓存（可空，空则仅内存缓存）
-     * @param urlPrefix    静态资源前缀（写入 BladeAssetHelper）
      * @return BladeView
      */
     public static BladeView runtime(String name, String templateDir, String suffix,
-                                    com.weacsoft.jaravel.vendor.cache.CacheStore cacheStore,
-                                    String urlPrefix) {
-        BladeAssetHelper.setUrlPrefix(urlPrefix);
+                                    com.weacsoft.jaravel.vendor.cache.CacheStore cacheStore) {
         BladeEngine engine = new BladeEngine(templateDir, suffix, cacheStore);
         return new BladeView(name, engine);
     }

@@ -477,7 +477,6 @@ README.md[SG7L]: F:模板引擎模块说明，覆盖缓存机制、编译流程�
 pom.xml[FV3T]: F:模板引擎模块的构建声明，声明核心与工具依赖，并把缓存与命令行模块列为可选依赖 | R:code:jblade/src/main/java/com/weacsoft/jaravel/vendor/jblade/BladeEngine.java | A:版本继承仓库根工程；工具与核心模块为必需依赖；缓存模块为可选依赖；命令行模块为可选依赖，引入后自动注册视图缓存与清理两条命令；测试依赖为单元测试框架 | S:缓存与命令行模块为可选依赖，未引入时相关能力不生效
 
 ===/<repository>/jblade/src/main/java/com/weacsoft/jaravel/vendor/jblade/===
-BladeAssetHelper.java[CG7T]: F:模板静态资源地址辅助类，保存地址前缀并按相对路径拼接资源地址 | R:code:jblade/src/main/java/com/weacsoft/jaravel/vendor/jblade/BladeTemplate.java | A:前缀默认取静态资源目录；设置前缀时补前导斜杠并去掉尾部斜杠；生成地址时去掉路径的前导斜杠后再拼接；路径为空时只返回前缀；前缀由应用启动期写入 | S:前缀是进程级静态状态，同进程内后写入者生效
 BladeCompiler.java[KG5L]: F:模板编译器：把模板翻译为 Java 源码并用内存编译器现场编译，产出可重复加载的模板类 | R:code:jblade/src/main/java/com/weacsoft/jaravel/vendor/jblade/BladeEngine.java | A:词法分析产出记号序列后由生成器产出源码；生成的类不含包声明；运行时编译的类路径由通用工具解析并兼容可执行归档；临时变量名计数器按线程隔离以免并行编译相互污染；现场编译依赖运行环境提供编译器 | S:模板名中的点号有多种路径解释，查找时枚举全部可能的分隔方式
 BladeContext.java[DG6M]: F:模板执行上下文，保存变量、区块、组件与插槽内容，并收集外部资源与脚本 | R:code:jblade/src/main/java/com/weacsoft/jaravel/vendor/jblade/BladeTemplate.java | A:区块扩展时把父模板内容替换进子内容的占位符以支持多层继承；取用区块时清理残留占位符；同名资源只保留首次收集的内容；上下文可整体重置以便复用；循环栈与区块栈分别维护嵌套层级 | S:同一渲染链上的全部模板共享这一份上下文
 BladeDirectives.java[EG5S]: F:自定义指令注册表，支持条件指令与输出指令两类扩展，指令须在模板编译前注册 | R:code:jblade/src/main/java/com/weacsoft/jaravel/vendor/jblade/BladeCompiler.java | A:两张并发映射分别保存条件指令与输出指令；条件指令可批量合并注册；求值时未注册的指令返回失败或空串；可按名称注销与整体清空；指令名或实现为空时抛出参数异常 | S:编译器在编译期就要区分条件指令与输出指令，注册必须早于模板编译

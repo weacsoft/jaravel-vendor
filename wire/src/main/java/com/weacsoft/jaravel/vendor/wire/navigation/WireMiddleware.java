@@ -6,8 +6,6 @@ import com.weacsoft.jaravel.vendor.http.controller.response.Response;
 import com.weacsoft.jaravel.vendor.http.middleware.Middleware;
 import com.weacsoft.jaravel.vendor.utils.WireMode;
 import com.weacsoft.jaravel.vendor.wire.WireManager;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -17,8 +15,6 @@ import java.util.Map;
  * Wire 全局中间件：透明拦截标准 {@code ResponseBuilder.view()} 响应并转换为 Wire diff JSON。
  */
 public class WireMiddleware implements Middleware {
-
-    private static final Logger log = LoggerFactory.getLogger(WireMiddleware.class);
 
     private static final String HEADER_NAVIGATE = "X-Wire-Navigate";
     private static final String HEADER_HASHES = "X-Wire-Hashes";
@@ -46,8 +42,7 @@ public class WireMiddleware implements Middleware {
             if (contentType != null && contentType.toLowerCase().contains("text/html")) {
                 String html = response.getContent();
                 if (html != null && !html.isEmpty()) {
-                    String url = fullUrl(request);
-                    String diffJson = WireRenderer.renderDiff(html, url);
+                    String diffJson = WireRenderer.renderDiff(html, request.fullUrl());
                     return new WireDiffResponse(diffJson, response.getStatus());
                 }
             }
@@ -94,65 +89,19 @@ public class WireMiddleware implements Middleware {
     }
 
     private String method(Request request) {
-        try { return (String) request.getClass().getMethod("method").invoke(request); }
-        catch (Exception e) { return "GET"; }
-    }
-
-    private String fullUrl(Request request) {
-        String uri = request.uri();
-        if (uri == null || uri.isEmpty()) uri = "/";
-        String query = queryString(request);
-        return query != null && !query.isEmpty() ? uri + "?" + query : uri;
-    }
-
-    private String queryString(Request request) {
-        try { return (String) request.getClass().getMethod("queryString").invoke(request); }
-        catch (Exception e) { return null; }
-    }
-
-    private String getHeader(Response response, String name) {
         try {
-            Map<String, List<String>> headers = response.getHeaders();
-            if (headers != null) {
-                for (Map.Entry<String, List<String>> e : headers.entrySet()) {
-                    if (e.getKey().equalsIgnoreCase(name) && e.getValue() != null && !e.getValue().isEmpty()) {
-                        return e.getValue().get(0);
-                    }
-                }
-            }
-        } catch (Exception ignored) {}
-        return null;
-    }
-
-    private Map<String, Object> extractData(Response response) {
-        // 尝试从 response body 获取数据（如果 response 存储了 data map）
-        try {
-            Object body = response.getBody();
-            if (body instanceof Map) {
-                @SuppressWarnings("unchecked")
-                Map<String, Object> data = (Map<String, Object>) body;
-                return data;
-            }
-        } catch (Exception ignored) {}
-        return java.util.Collections.emptyMap();
+            String m = request.method();
+            return m != null ? m : "GET";
+        } catch (Exception e) {
+            return "GET";
+        }
     }
 
     static String headerIgnoreCase(Request request, String name) {
         if (request == null || name == null) return null;
-        String direct = request.header(name);
-        if (direct != null && !direct.isEmpty()) return direct;
-        // 遍历查找（兼容大小写不敏感）
-        try {
-            @SuppressWarnings("unchecked")
-            Map<String, String> headers = (Map<String, String>) request.getClass()
-                    .getMethod("getHeaders").invoke(request);
-            if (headers != null) {
-                for (Map.Entry<String, String> e : headers.entrySet()) {
-                    if (e.getKey().equalsIgnoreCase(name)) return e.getValue();
-                }
-            }
-        } catch (Exception ignored) {}
-        return null;
+        // Request.header 内部使用大小写不敏感的 TreeMap，直接查询即可
+        String value = request.header(name);
+        return value != null && !value.isEmpty() ? value : null;
     }
 
     public static WireMiddleware instance() {

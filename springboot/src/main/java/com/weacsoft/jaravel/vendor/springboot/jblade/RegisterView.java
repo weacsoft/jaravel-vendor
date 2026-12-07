@@ -22,7 +22,7 @@ import java.lang.annotation.Target;
  *                       @Value("${jaravel.view.suffix:.blade.java}") String suffix) {
  *     CacheStore cacheStore = cacheManagerProvider.getIfAvailable() != null
  *             ? cacheManagerProvider.getIfAvailable().store() : null;
- *     return BladeView.runtime("blade", templateDir, suffix, cacheStore, "/static");
+ *     return BladeView.runtime("blade", templateDir, suffix, cacheStore);
  * }
  * }</pre>
  * 优先级（声明 → 配置 → 默认）：

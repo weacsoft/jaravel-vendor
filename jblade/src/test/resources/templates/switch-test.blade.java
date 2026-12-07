@@ -1,0 +1,10 @@
+@switch($status)
+    @case('active')
+        ACTIVE
+        @break
+    @case('inactive')
+        INACTIVE
+        @break
+    @default
+        UNKNOWN
+@endswitch
