@@ -170,11 +170,19 @@ public class HotPluginManager implements Application.HotPluginManagerRef {
             if (additional != null) {
                 jars.addAll(additional);
             }
+            // fat jar 模式：jars 可能为空（嵌套 jar 路径无法解析），但 hostClassLoader
+            // （LaunchedClassLoader）已能加载 BOOT-INF/lib 内全部共享类（含注解类），
+            // SharedClassLoader 的 parent 链可兜底。
+            if (jars.isEmpty() && hostClassLoader == null) {
+                throw new IllegalStateException("共享 ClassLoader 无法初始化：无共享 JAR 且无宿主 ClassLoader");
+            }
+            // 收集 integration 提供的额外 classpath URL（Spring Boot fat jar 场景）
+            List<java.net.URL> extraUrls = integration.getSharedClasspathUrls();
             SharedClassLoader old = this.sharedClassLoader;
             this.sharedClassLoader = SharedClassLoader.createWithHostDelegate(
-                    jars, version, hostClassLoader, resolveHostDelegates());
-            log.info("初始化共享 ClassLoader: version={}, jars={}, hostDelegates={}",
-                    version, jars, resolveHostDelegates());
+                    jars, version, hostClassLoader, resolveHostDelegates(), extraUrls);
+            log.info("初始化共享 ClassLoader: version={}, jars={}, extraUrls={}, hostDelegates={}, hostClassLoader={}",
+                    version, jars, extraUrls.size(), resolveHostDelegates(), hostClassLoader);
             if (old != null) {
                 old.close();
             }
@@ -522,9 +530,10 @@ public class HotPluginManager implements Application.HotPluginManagerRef {
             if (additional != null) {
                 jars.addAll(additional);
             }
+            List<java.net.URL> extraUrls = integration.getSharedClasspathUrls();
             SharedClassLoader old = this.sharedClassLoader;
             SharedClassLoader newShared = SharedClassLoader.createWithHostDelegate(
-                    jars, version, hostClassLoader, resolveHostDelegates());
+                    jars, version, hostClassLoader, resolveHostDelegates(), extraUrls);
             this.sharedClassLoader = newShared;
             // 切换所有插件 ClassLoader
             List<String> affected = new ArrayList<>();

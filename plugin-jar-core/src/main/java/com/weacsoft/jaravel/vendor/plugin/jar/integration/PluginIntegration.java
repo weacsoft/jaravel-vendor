@@ -102,4 +102,21 @@ public interface PluginIntegration {
     default java.util.Set<String> getHostDelegatePrefixes() {
         return java.util.Collections.emptySet();
     }
+
+    /**
+     * 返回共享 ClassLoader 额外 classpath URL（0.1.5 新增）。
+     * <p>
+     * 用于 Spring Boot fat jar 场景：嵌套 jar 路径无法解析为文件系统 Path，
+     * 但共享 ClassLoader 的 parent（LaunchedClassLoader.getParent()）看不到
+     * BOOT-INF/lib 内的框架类（如 Spring）。宿主实现可返回框架 jar 的 URL
+     * （从 LaunchedClassLoader 的 classpath 提取），使共享 ClassLoader 能加载它们。
+     * <p>
+     * 默认返回空列表（不追加，向后兼容）。
+     *
+     * @return 额外 classpath URL 列表；空列表表示不追加
+     * @since 0.1.5
+     */
+    default List<java.net.URL> getSharedClasspathUrls() {
+        return java.util.Collections.emptyList();
+    }
 }

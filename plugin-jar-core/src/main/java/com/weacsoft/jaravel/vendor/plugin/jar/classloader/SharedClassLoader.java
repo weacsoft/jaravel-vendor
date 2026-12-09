@@ -77,7 +77,7 @@ public class SharedClassLoader extends URLClassLoader implements Closeable {
      * @return 共享 ClassLoader 实例
      */
     public static SharedClassLoader create(List<Path> jarPaths, String version) {
-        return create(jarPaths, version, null, Collections.emptySet());
+        return create(jarPaths, version, null, Collections.emptySet(), Collections.emptyList());
     }
 
     /**
@@ -96,23 +96,72 @@ public class SharedClassLoader extends URLClassLoader implements Closeable {
     public static SharedClassLoader createWithHostDelegate(List<Path> jarPaths, String version,
                                                             ClassLoader hostClassLoader,
                                                             Set<String> hostDelegates) {
-        return create(jarPaths, version, hostClassLoader, hostDelegates);
+        return create(jarPaths, version, hostClassLoader, hostDelegates, java.util.Collections.emptyList());
+    }
+
+    /**
+     * 创建共享 ClassLoader（带额外 classpath URL，0.1.5 新增）。
+     *
+     * @param jarPaths        共享 JAR 路径列表
+     * @param version         版本号
+     * @param hostClassLoader 宿主 ClassLoader
+     * @param hostDelegates   宿主委托白名单
+     * @param extraUrls       额外 classpath URL（Spring Boot fat jar 场景）
+     * @return SharedClassLoader 实例
+     * @since 0.1.5
+     */
+    public static SharedClassLoader createWithHostDelegate(List<Path> jarPaths, String version,
+                                                            ClassLoader hostClassLoader,
+                                                            Set<String> hostDelegates,
+                                                            List<java.net.URL> extraUrls) {
+        return create(jarPaths, version, hostClassLoader, hostDelegates, extraUrls);
     }
 
     private static SharedClassLoader create(List<Path> jarPaths, String version,
                                              ClassLoader hostClassLoader,
-                                             Set<String> hostDelegates) {
-        URL[] urls = new URL[jarPaths.size()];
+                                             Set<String> hostDelegates,
+                                             List<java.net.URL> extraUrls) {
+        List<URL> urlList = new ArrayList<>();
         try {
-            for (int i = 0; i < jarPaths.size(); i++) {
-                urls[i] = jarPaths.get(i).toUri().toURL();
+            for (Path jarPath : jarPaths) {
+                urlList.add(jarPath.toUri().toURL());
+            }
+            if (extraUrls != null) {
+                urlList.addAll(extraUrls);
             }
         } catch (Exception e) {
             throw new RuntimeException("构造共享 ClassLoader URL 失败", e);
         }
-        // 父 ClassLoader 取当前 ClassLoader 的父，避免插件直接访问主程序类
-        ClassLoader parent = SharedClassLoader.class.getClassLoader().getParent();
+        URL[] urls = urlList.toArray(new URL[0]);
+        // 父 ClassLoader 选择：需让共享 CL 能看到宿主框架类（如 Spring），
+        // 同时避免插件直接访问主程序类。策略：
+        // 1. 若当前 CL 的 parent 能加载 ApplicationContextAware（exploded/dev 模式），用 parent；
+        // 2. 否则（Spring Boot fat jar：parent=AppClassLoader 看不到 BOOT-INF/lib），用当前 CL（LaunchedClassLoader）；
+        // 3. host-delegate 白名单保证契约类仍委托宿主，不会重复加载。
+        ClassLoader candidate = SharedClassLoader.class.getClassLoader().getParent();
+        ClassLoader parent;
+        if (canLoadFrameworkClass(candidate)) {
+            parent = candidate;
+        } else {
+            ClassLoader self = SharedClassLoader.class.getClassLoader();
+            parent = canLoadFrameworkClass(self) ? self : candidate;
+        }
         return new SharedClassLoader(urls, parent, version, hostClassLoader, hostDelegates);
+    }
+
+    /**
+     * 探测 ClassLoader 是否能加载 Spring 框架核心接口（ApplicationContextAware）。
+     * 用于决定共享 ClassLoader 的 parent：fat jar 模式下 LaunchedClassLoader 能加载，
+     * 而其 parent（AppClassLoader）不能。
+     */
+    private static boolean canLoadFrameworkClass(ClassLoader cl) {
+        if (cl == null) return false;
+        try {
+            cl.loadClass("org.springframework.context.ApplicationContextAware");
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
     private SharedClassLoader(URL[] urls, ClassLoader parent, String version,

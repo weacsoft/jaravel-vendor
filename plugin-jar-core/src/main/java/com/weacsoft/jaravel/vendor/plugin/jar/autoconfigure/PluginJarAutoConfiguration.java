@@ -134,11 +134,11 @@ public class PluginJarAutoConfiguration {
         Path coreJarPath = locateCoreJarPath();
         if (coreJarPath != null) {
             manager.setCoreJarPath(coreJarPath);
-            // 初始化共享 ClassLoader（仅含 core JAR，integration 提供的额外 JAR 由 initSharedClassLoader 处理）
-            manager.initSharedClassLoader(coreJarPath, resolveFrameworkVersion());
-        } else {
-            log.warn("无法定位核心 JAR 路径，插件注解类可能无法被插件加载");
         }
+        // fat jar 模式：嵌套 jar 路径无法解析为文件系统路径时，coreJarPath 为 null，
+        // 但 SharedClassLoader 的 parent（LaunchedClassLoader）已能加载 BOOT-INF/lib 内
+        // 全部共享类（含注解类），故仍须初始化共享 ClassLoader（传 null 即可）。
+        manager.initSharedClassLoader(coreJarPath, resolveFrameworkVersion());
 
         // 自动恢复已启用的插件
         if (properties.isAutoRestore()) {
@@ -195,6 +195,13 @@ public class PluginJarAutoConfiguration {
             if (location == null) {
                 return null;
             }
+            // Spring Boot fat jar：插件 JAR 位于嵌套 JAR 内，ProtectionDomain 的 location
+            // 形如 jar:file:/path/app.jar!/BOOT-INF/lib/plugin-jar-core-0.1.4.jar!/。
+            // 该 URL 不是 hierarchical URI，直接 location.toURI() 会抛 IllegalArgumentException。
+            // 必须从嵌套 URL 中解析出外层可执行 JAR 的路径（该 JAR 内含全部共享类与注解类）。
+            if ("jar".equals(location.getProtocol())) {
+                return resolveNestedJarPath(location);
+            }
             File file = new File(location.toURI());
             if (!file.exists()) {
                 return null;
@@ -211,6 +218,62 @@ public class PluginJarAutoConfiguration {
             return null;
         } catch (Exception e) {
             log.warn("定位核心 JAR 路径失败", e);
+            return null;
+        }
+    }
+
+    /**
+     * 从 jar: URL 解析出宿主可执行 JAR 的路径。
+     *
+     * <p>支持的形态：
+     * <ul>
+     *   <li>Spring Boot fat jar：{@code jar:file:/path/app.jar!/BOOT-INF/lib/xxx.jar}（或
+     *       {@code jar:file:/path/app.jar!/BOOT-INF/classes/}），提取外层 {@code app.jar}；</li>
+     *   <li>普通 jar：{@code jar:file:/path/xxx.jar!/}，直接返回 {@code xxx.jar}。</li>
+     * </ul>
+     *
+     * <p>解析失败或目标文件不存在时返回 {@code null}（调用方按“无法定位核心 JAR”处理）。
+     *
+     * @param location jar: 协议的 URL
+     * @return 宿主 JAR 路径，无法解析返回 {@code null}
+     */
+    private Path resolveNestedJarPath(URL location) {
+        try {
+            String spec = location.toString();
+            // Spring Boot 3.2+ 嵌套 jar URL 格式：jar:nested:/path/to/app.jar/!BOOT-INF/lib/xxx.jar!/
+            // 旧格式：jar:file:/path/to/app.jar!/BOOT-INF/lib/xxx.jar!/
+            // 统一策略：找到 "/!/" 或 "!/" 作为外层/内层分界，取外层部分
+            String inner = spec.substring("jar:".length());
+            // 去掉可能的 "nested:" 或 "file:" 前缀
+            if (inner.startsWith("nested:")) {
+                inner = inner.substring("nested:".length());
+            } else if (inner.startsWith("file:")) {
+                inner = inner.substring("file:".length());
+            }
+            // 找外层 JAR 路径：在第一个 "/!/" 或 "!/" 处截断
+            int sep = inner.indexOf("/!/");
+            String outerPart;
+            if (sep >= 0) {
+                outerPart = inner.substring(0, sep);
+            } else {
+                sep = inner.indexOf("!/");
+                outerPart = (sep >= 0) ? inner.substring(0, sep) : inner;
+            }
+            // Windows 路径可能以 /D:/ 开头（URL 编码的盘符），需要还原为 D:/
+            if (outerPart.length() > 2 && outerPart.charAt(0) == '/' && Character.isLetter(outerPart.charAt(1)) && outerPart.charAt(2) == ':') {
+                outerPart = outerPart.substring(1);
+            }
+            // URL 解码（处理空格等编码字符）
+            outerPart = java.net.URLDecoder.decode(outerPart, "UTF-8");
+            File outer = new File(outerPart);
+            if (outer.exists() && outer.isFile() && outer.getName().endsWith(".jar")) {
+                log.info("fat jar 模式：使用外层可执行 JAR 作为核心路径 {}", outer);
+                return outer.toPath();
+            }
+            log.warn("嵌套 jar 路径解析失败：外层文件不存在或非 jar: {}", outer);
+            return null;
+        } catch (Exception e) {
+            log.warn("解析嵌套 jar URL 失败: {}", location, e);
             return null;
         }
     }
