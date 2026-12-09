@@ -85,4 +85,21 @@ public interface PluginIntegration {
      * @return 配置值
      */
     <T> T getConfigValue(String key, T defaultValue);
+
+    /**
+     * 返回宿主委托白名单前缀（0.1.4 新增）。
+     * <p>
+     * 匹配这些前缀的类由宿主应用程序 ClassLoader（Spring Boot AppClassLoader）加载，
+     * 而非共享 ClassLoader 自行加载。用于解决「契约/内核类被重复加载导致 instanceof 失败」
+     * 以及「插件需要访问宿主容器 Bean（如 {@code @PluginComponent} 构造注入宿主 Bean）」的问题。
+     * <p>
+     * 默认返回空集合（不启用宿主委托，向后兼容）。宿主集成实现可覆写此方法返回需要委托的包前缀，
+     * 例如 {@code Set.of("gcu.chaoxing.contract.", "gcu.chaoxing.")}。
+     *
+     * @return 宿主委托白名单前缀集合；空集合表示不启用
+     * @since 0.1.4
+     */
+    default java.util.Set<String> getHostDelegatePrefixes() {
+        return java.util.Collections.emptySet();
+    }
 }

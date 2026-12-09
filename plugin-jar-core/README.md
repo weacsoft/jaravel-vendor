@@ -114,6 +114,47 @@ jaravel:
 
 `updateSharedJar()` 可整体热替换共享接口 JAR，无需重启应用或卸载插件。
 
+### 宿主委托白名单（0.1.4 新增）
+
+在三级 ClassLoader 架构中，`SharedClassLoader` 的父 ClassLoader 被刻意设为 JDK 平台 ClassLoader（`SharedClassLoader.class.getClassLoader().getParent()`），以阻止插件意外访问宿主应用类。这在纯隔离场景下是正确的，但当插件需要：
+
+1. **访问宿主容器 Bean**（如 `@PluginComponent` 构造注入宿主的 `GatewayProperties`、`ChaoxingClient` 等），或
+2. **与宿主共享契约/内核类**（如 `GwService`、`GwTool`、`GwResult` 等，避免同一 Class 被两个 ClassLoader 各加载一份导致 `instanceof` 失败）
+
+时，原有的隔离模型就不够用了。
+
+**0.1.4 引入宿主委托白名单**解决此问题：
+
+```java
+// 创建带白名单的 SharedClassLoader
+SharedClassLoader shared = SharedClassLoader.createWithHostDelegate(
+    List.of(Path.of("plugins/shared-api.jar")),
+    "1.0.0",
+    hostClassLoader,                        // 宿主应用 ClassLoader（Spring Boot AppClassLoader）
+    Set.of("com.example.contract.", "com.example.kernel.")  // 白名单前缀
+);
+```
+
+**加载顺序**（`SharedClassLoader.loadClass`）：
+
+1. `findLoadedClass` — 已加载的类直接返回
+2. **白名单命中** → 委托 `hostClassLoader` 加载（0.1.4 新增）
+3. 自身 `findClass` — 从共享 JAR 加载
+4. 父委托 — JDK 平台 ClassLoader
+
+**配置方式**：宿主集成实现覆写 `PluginIntegration.getHostDelegatePrefixes()` 返回需要委托的包前缀；`HotPluginManager` 构造器自动读取并在 `initSharedClassLoader()` / 热更新路径中使用 `createWithHostDelegate`。
+
+```java
+@Override
+public Set<String> getHostDelegatePrefixes() {
+    return Set.of("gcu.chaoxing.contract.", "gcu.chaoxing.");
+}
+```
+
+**向后兼容**：原有 `SharedClassLoader.create(Path)` / `create(List, String)` 行为不变（白名单为空 = 无宿主委托）。`getHostDelegatePrefixes()` 是 default 方法，返回空集合。
+
+**安全性说明**：白名单委托只影响 `SharedClassLoader` 的加载决策，不影响 `PluginClassLoader` 的隔离——插件私有类（不在白名单前缀内）仍由 `PluginClassLoader` 自行加载，不会泄漏到宿主。宽前缀（如 `gcu.chaoxing.`）是安全的：插件私有类在 `PluginClassLoader` 的步骤 4（自身 findClass）先行加载，不会走到 SharedClassLoader 的白名单委托。
+
 ### 路由代理
 
 插件路由不直接注册到 `@RequestMapping`，而是由统一的 `PluginRouteHandler` 代理派发：反射定位插件 Bean 与方法，自动解析路径变量 / 请求参数并写回响应。路由的注册与注销由 `PluginRouteRegistrar` 维护。

@@ -6,7 +6,10 @@ import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * 共享 ClassLoader。
@@ -22,13 +25,39 @@ import java.util.List;
  * <p>
  * 共享 ClassLoader 可在运行时被替换（热更新共享 JAR 时），各插件 ClassLoader 通过
  * {@link PluginClassLoader#updateSharedClassLoader(SharedClassLoader)} 切换到新的共享 ClassLoader。
+ *
+ * <p><b>0.1.4 新增：宿主委托白名单（host-delegate）</b>
+ * <p>
+ * 通过 {@link #createWithHostDelegate(List, String, ClassLoader, Set)} 创建的实例，
+ * 对 {@code hostDelegates} 白名单中前缀匹配的类，委托给宿主应用程序 ClassLoader
+ * （通常是 Spring Boot 的 AppClassLoader），而非从共享 JAR 自行加载。
+ * <p>
+ * 这解决了「契约 jar 被共享 ClassLoader 重复加载导致 instanceof 失败」的经典问题：
+ * 当基座把 {@code gcu.chaoxing.contract.*} 加入白名单后，模块中引用的契约类
+ * 始终由宿主加载，与基座侧 {@code instanceof GwService} 判断使用同一份 Class 对象。
+ * <p>
+ * 向后兼容：原有 {@link #create(List, String)} 行为不变（白名单为空 = 无宿主委托）。
  */
 public class SharedClassLoader extends URLClassLoader implements Closeable {
 
     private final String version;
 
     /**
-     * 创建共享 ClassLoader，加载单个 JAR。
+     * 宿主应用程序 ClassLoader（可为 null，null 表示不启用宿主委托）。
+     * 当非 null 时，{@link #loadClass(String, boolean)} 会优先检查白名单前缀，
+     * 命中则委托宿主加载。
+     */
+    private final ClassLoader hostClassLoader;
+
+    /**
+     * 宿主委托白名单前缀集合（不可变）。
+     * 例：{"gcu.chaoxing.contract.", "gcu.chaoxing.gateway.mcp."}
+     * 空集合表示不启用宿主委托（向后兼容）。
+     */
+    private final Set<String> hostDelegates;
+
+    /**
+     * 创建共享 ClassLoader，加载单个 JAR（无宿主委托，向后兼容）。
      *
      * @param jarPath JAR 路径
      * @param version 版本号
@@ -41,13 +70,38 @@ public class SharedClassLoader extends URLClassLoader implements Closeable {
     }
 
     /**
-     * 创建共享 ClassLoader，加载多个 JAR。
+     * 创建共享 ClassLoader，加载多个 JAR（无宿主委托，向后兼容）。
      *
      * @param jarPaths JAR 路径列表
      * @param version  版本号
      * @return 共享 ClassLoader 实例
      */
     public static SharedClassLoader create(List<Path> jarPaths, String version) {
+        return create(jarPaths, version, null, Collections.emptySet());
+    }
+
+    /**
+     * 创建共享 ClassLoader，带宿主委托白名单（0.1.4 新增）。
+     * <p>
+     * 对 {@code hostDelegates} 中前缀匹配的类，委托给 {@code hostClassLoader} 加载；
+     * 其余类仍从共享 JAR 加载。若 {@code hostClassLoader} 为 null 或 {@code hostDelegates}
+     * 为空，行为等同于 {@link #create(List, String)}（向后兼容）。
+     *
+     * @param jarPaths       共享 JAR 路径列表
+     * @param version        版本号
+     * @param hostClassLoader 宿主应用程序 ClassLoader（null = 不启用宿主委托）
+     * @param hostDelegates  宿主委托白名单前缀集合（null/空 = 不启用宿主委托）
+     * @return 共享 ClassLoader 实例
+     */
+    public static SharedClassLoader createWithHostDelegate(List<Path> jarPaths, String version,
+                                                            ClassLoader hostClassLoader,
+                                                            Set<String> hostDelegates) {
+        return create(jarPaths, version, hostClassLoader, hostDelegates);
+    }
+
+    private static SharedClassLoader create(List<Path> jarPaths, String version,
+                                             ClassLoader hostClassLoader,
+                                             Set<String> hostDelegates) {
         URL[] urls = new URL[jarPaths.size()];
         try {
             for (int i = 0; i < jarPaths.size(); i++) {
@@ -58,12 +112,17 @@ public class SharedClassLoader extends URLClassLoader implements Closeable {
         }
         // 父 ClassLoader 取当前 ClassLoader 的父，避免插件直接访问主程序类
         ClassLoader parent = SharedClassLoader.class.getClassLoader().getParent();
-        return new SharedClassLoader(urls, parent, version);
+        return new SharedClassLoader(urls, parent, version, hostClassLoader, hostDelegates);
     }
 
-    private SharedClassLoader(URL[] urls, ClassLoader parent, String version) {
+    private SharedClassLoader(URL[] urls, ClassLoader parent, String version,
+                               ClassLoader hostClassLoader, Set<String> hostDelegates) {
         super(urls, parent);
         this.version = version;
+        this.hostClassLoader = hostClassLoader;
+        this.hostDelegates = (hostDelegates == null || hostDelegates.isEmpty())
+                ? Collections.emptySet()
+                : Collections.unmodifiableSet(new HashSet<>(hostDelegates));
     }
 
     /**
@@ -73,6 +132,88 @@ public class SharedClassLoader extends URLClassLoader implements Closeable {
      */
     public String getVersion() {
         return version;
+    }
+
+    /**
+     * 返回宿主委托白名单（不可变集合）。
+     *
+     * @return 白名单前缀集合；空集合表示未启用宿主委托
+     */
+    public Set<String> getHostDelegates() {
+        return hostDelegates;
+    }
+
+    /**
+     * 返回宿主应用程序 ClassLoader。
+     *
+     * @return 宿主 ClassLoader；null 表示未启用宿主委托
+     */
+    public ClassLoader getHostClassLoader() {
+        return hostClassLoader;
+    }
+
+    /**
+     * 判断类名是否匹配宿主委托白名单。
+     *
+     * @param className 全限定类名（点分隔）
+     * @return true 表示该类应委托宿主加载
+     */
+    public boolean isHostDelegate(String className) {
+        if (hostClassLoader == null || hostDelegates.isEmpty() || className == null) {
+            return false;
+        }
+        for (String prefix : hostDelegates) {
+            if (prefix != null && className.startsWith(prefix)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 重写类加载：白名单前缀命中时委托宿主 ClassLoader。
+     * <p>
+     * 加载顺序：
+     * <ol>
+     *   <li>已加载的类直接返回（findLoadedClass）。</li>
+     *   <li>白名单命中且 hostClassLoader 非 null → 委托宿主加载。</li>
+     *   <li>自身 URL 加载（共享 JAR 中的类）。</li>
+     *   <li>父委托（JDK 平台 ClassLoader）。</li>
+     * </ol>
+     */
+    @Override
+    protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+        synchronized (getClassLoadingLock(name)) {
+            // 1. 已加载
+            Class<?> loaded = findLoadedClass(name);
+            if (loaded != null) {
+                if (resolve) resolveClass(loaded);
+                return loaded;
+            }
+
+            // 2. 宿主委托白名单（0.1.4 新增）
+            if (hostClassLoader != null && isHostDelegate(name)) {
+                try {
+                    Class<?> cls = hostClassLoader.loadClass(name);
+                    if (resolve) resolveClass(cls);
+                    return cls;
+                } catch (ClassNotFoundException e) {
+                    // 宿主未找到则继续尝试自身加载
+                }
+            }
+
+            // 3. 自身加载（共享 JAR）
+            try {
+                Class<?> cls = findClass(name);
+                if (resolve) resolveClass(cls);
+                return cls;
+            } catch (ClassNotFoundException e) {
+                // 自身未找到则回退到父
+            }
+
+            // 4. 父委托
+            return super.loadClass(name, resolve);
+        }
     }
 
     /**
