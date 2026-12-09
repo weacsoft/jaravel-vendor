@@ -5,6 +5,21 @@
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-09
+
+### Added（新增）
+
+- **宿主委托白名单（host-delegate）**：`SharedClassLoader` 新增 `createWithHostDelegate(List<Path>, String, ClassLoader, Set<String>)` 工厂方法。对白名单前缀匹配的类，委托给宿主应用程序 ClassLoader（Spring Boot AppClassLoader）加载，而非从共享 JAR 自行加载。解决「契约/内核类被共享 ClassLoader 重复加载导致 instanceof 失败」及「插件 @PluginComponent 构造注入宿主 Bean」的经典问题。向后兼容：原有 `create(Path/String)` 与 `create(List,String)` 行为不变（白名单为空 = 无宿主委托）。
+- **PluginIntegration.getHostDelegatePrefixes()**：接口新增 default 方法，返回 `Set<String>`（默认空集合 = 不启用宿主委托）。宿主集成实现可覆写此方法声明需要委托的包前缀（如 `Set.of("gcu.chaoxing.")`）。
+- **HotPluginManager 白名单接线**：构造器从 `integration.getHostDelegatePrefixes()` 读取白名单前缀；`initSharedClassLoader()` 与热更新路径均改用 `SharedClassLoader.createWithHostDelegate(...)`，传入 `hostClassLoader`（= plugin-jar-core 自身所在的应用 ClassLoader）与白名单前缀。
+- **SharedClassLoaderHostDelegateTest**（6 例）：向后兼容（create 不启用白名单）、白名单填充、null hostClassLoader 不生效、空白名单不生效、命中白名单委托宿主返回宿主类、未命中白名单穿透到自身/父加载。
+
+### Changed（变更）
+
+- **plugin-jar-core**：`SharedClassLoader` 类加载顺序重写为 findLoadedClass → 白名单委托宿主 → 自身 findClass → 父委托（原为 findLoadedClass → 自身 findClass → 父委托）。
+
+
+
 ## [0.1.3] - 2026-11-24
 
 - **缓存命中值的类型还原**：`find`/`findAll` 命中后做元素级还原（`Map → 实体`，按**元素嗅探**判断而非按 store 名），`query` 的「任意 Object」契约**不做还原**；array（内存）store 命中的 gaarason **托管实体**经 `isInstance` 短路**原样返回同一实例**（不会被 JSON 转成游离 POJO）。**不可还原时驱逐该键并回源 loader**（不返回类型不符的值；「返回原值 + WARN」会让类型契约变成「有时实体、有时 Map」）。**注意**：JSON 往返会丢失懒加载/派生字段 —— 还原成功也可能有损，含派生/关联字段的实体不建议放进多机序列化 store（写进 javadoc 与告警文案）。新增 `ModelCacheTypeCoercionTest`（6 例：Map→实体、List&lt;Map&gt;→实体列表、不可还原→驱逐+回源、托管实体同一实例、query 不转换、未命中回填）。

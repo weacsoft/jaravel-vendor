@@ -92,6 +92,12 @@ public class HotPluginManager implements Application.HotPluginManagerRef {
     private volatile SharedClassLoader sharedClassLoader;
     /** 共享包前缀（含默认 + integration 提供） */
     private final Set<String> sharedPackagePrefixes;
+
+    /** 宿主委托白名单前缀（0.1.4，来自 PluginIntegration.getHostDelegatePrefixes()） */
+    private final Set<String> hostDelegatePrefixes;
+
+    /** 宿主应用程序 ClassLoader（0.1.4，Spring Boot AppClassLoader；null=不启用宿主委托） */
+    private volatile ClassLoader hostClassLoader;
     /** 核心 JAR 路径（用于使注解类对插件可见） */
     private volatile Path coreJarPath;
 
@@ -124,6 +130,13 @@ public class HotPluginManager implements Application.HotPluginManagerRef {
         if (integrationPrefixes != null) {
             prefixes.addAll(integrationPrefixes);
         }
+        // 0.1.4: 宿主委托白名单（integration 可选提供）
+        Set<String> hostPrefixes = integration.getHostDelegatePrefixes();
+        this.hostDelegatePrefixes = (hostPrefixes == null || hostPrefixes.isEmpty())
+                ? Collections.emptySet()
+                : Collections.unmodifiableSet(new HashSet<>(hostPrefixes));
+        // 宿主 ClassLoader：plugin-jar-core 自身所在的应用 ClassLoader
+        this.hostClassLoader = HotPluginManager.class.getClassLoader();
         this.sharedPackagePrefixes = prefixes;
         // 注入自身到 Application 代理
         Application.setManagerRef(this);
@@ -158,8 +171,10 @@ public class HotPluginManager implements Application.HotPluginManagerRef {
                 jars.addAll(additional);
             }
             SharedClassLoader old = this.sharedClassLoader;
-            this.sharedClassLoader = SharedClassLoader.create(jars, version);
-            log.info("初始化共享 ClassLoader: version={}, jars={}", version, jars);
+            this.sharedClassLoader = SharedClassLoader.createWithHostDelegate(
+                    jars, version, hostClassLoader, resolveHostDelegates());
+            log.info("初始化共享 ClassLoader: version={}, jars={}, hostDelegates={}",
+                    version, jars, resolveHostDelegates());
             if (old != null) {
                 old.close();
             }
@@ -508,7 +523,8 @@ public class HotPluginManager implements Application.HotPluginManagerRef {
                 jars.addAll(additional);
             }
             SharedClassLoader old = this.sharedClassLoader;
-            SharedClassLoader newShared = SharedClassLoader.create(jars, version);
+            SharedClassLoader newShared = SharedClassLoader.createWithHostDelegate(
+                    jars, version, hostClassLoader, resolveHostDelegates());
             this.sharedClassLoader = newShared;
             // 切换所有插件 ClassLoader
             List<String> affected = new ArrayList<>();
@@ -1148,5 +1164,17 @@ public class HotPluginManager implements Application.HotPluginManagerRef {
             simpleName = className.substring(idx + 1);
         }
         return Character.toLowerCase(simpleName.charAt(0)) + simpleName.substring(1);
+    }
+
+    /**
+     * 解析宿主委托白名单（0.1.4）。
+     * <p>
+     * 当 integration 提供了 getHostDelegatePrefixes() 时返回其结果；
+     * 否则返回空集合（不启用宿主委托，向后兼容）。
+     *
+     * @return 白名单前缀集合（不可变）
+     */
+    private Set<String> resolveHostDelegates() {
+        return hostDelegatePrefixes;
     }
 }
