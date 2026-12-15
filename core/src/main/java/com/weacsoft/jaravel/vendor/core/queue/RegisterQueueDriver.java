@@ -23,8 +23,15 @@ import java.lang.annotation.Target;
  * （例如没有 {@code DataSource}、或 {@code jaravel.queue.driver=sync}），
  * 队列退化为 <b>sync 同步模式</b>：任务在当前线程立即执行，无需任何外部依赖。
  *
+ * @deprecated 0.1.4 多连接改造：本注解承载的「全局唯一驱动」语义已被
+ * {@link RegisterQueueConnection} 取代（每个驱动以名称注册为一个 connection，
+ * database / redis 可并存，队列名经映射路由到连接）。本注解与 {@code QueueDriverRegistrar}
+ * 不再参与自动装配，仅为兼容保留，后续版本移除。
+ *
+ * @see RegisterQueueConnection
  * @see QueueDriver
  */
+@Deprecated(since = "0.1.4", forRemoval = true)
 @Target(ElementType.METHOD)
 @Retention(RetentionPolicy.RUNTIME)
 public @interface RegisterQueueDriver {

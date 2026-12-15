@@ -4,6 +4,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -139,5 +140,108 @@ class EventDispatcherTest {
             lastEvent.set(event);
             latch.countDown();
         }
+    }
+
+    // ==================== @QueueName 派发优先级 ====================
+
+    /** @QueueName 标注的监听器：应异步投递到注解指定队列 */
+    @QueueName("log")
+    static class LogLoginListener implements Listener<LoginEvent> {
+        final CountDownLatch latch;
+        static final AtomicReference<String> lastThread = new AtomicReference<>();
+
+        LogLoginListener(CountDownLatch latch) {
+            this.latch = latch;
+        }
+
+        @Override
+        public void handle(LoginEvent event) {
+            lastThread.set(Thread.currentThread().getName());
+            latch.countDown();
+        }
+    }
+
+    /** @QueueName + ShouldQueue 同时标注：@QueueName 优先级更高 */
+    @QueueName("priority-log")
+    static class DualAnnotatedListener implements Listener<LoginEvent>, ShouldQueue {
+        final CountDownLatch latch;
+        static final AtomicReference<String> lastThread = new AtomicReference<>();
+
+        DualAnnotatedListener(CountDownLatch latch) {
+            this.latch = latch;
+        }
+
+        @Override
+        public String queue() {
+            return "should-queue-name";
+        }
+
+        @Override
+        public void handle(LoginEvent event) {
+            lastThread.set(Thread.currentThread().getName());
+            latch.countDown();
+        }
+    }
+
+    /** 记录入队队列名的持久化分发器桩（不真正落库） */
+    static class RecordingDispatcher implements QueueDispatcher {
+        final List<String> dispatchedQueues = new ArrayList<>();
+
+        @Override
+        public void dispatch(String queueName, Object listener, Event event, long delayMs) {
+            dispatchedQueues.add(queueName);
+        }
+
+        @Override
+        public boolean isAvailable() {
+            return true;
+        }
+    }
+
+    @Test
+    void testQueueNameAnnotationDispatchesToAnnotatedQueue() throws InterruptedException {
+        RecordingDispatcher recorder = new RecordingDispatcher();
+        dispatcher.setQueueDispatcher(recorder);
+
+        CountDownLatch latch = new CountDownLatch(1);
+        dispatcher.listen(LoginEvent.class, new LogLoginListener(latch));
+
+        dispatcher.dispatch(new LoginEvent("queue-user"));
+
+        assertEquals(1, recorder.dispatchedQueues.size());
+        assertEquals("log", recorder.dispatchedQueues.get(0),
+                "@QueueName 监听器应投递到注解指定的队列");
+        // RecordingDispatcher 只记录不执行监听器：监听器应留在持久化后端，
+        // 由 worker 消费，不在 dispatch 线程执行（latch 保持未释放）
+        assertEquals(1, latch.getCount(), "持久化分发器接管时 dispatch 线程不应执行监听器");
+    }
+
+    @Test
+    void testQueueNameTakesPrecedenceOverShouldQueue() {
+        RecordingDispatcher recorder = new RecordingDispatcher();
+        dispatcher.setQueueDispatcher(recorder);
+
+        CountDownLatch latch = new CountDownLatch(1);
+        dispatcher.listen(LoginEvent.class, new DualAnnotatedListener(latch));
+
+        dispatcher.dispatch(new LoginEvent("dual-user"));
+
+        assertEquals(1, recorder.dispatchedQueues.size());
+        assertEquals("priority-log", recorder.dispatchedQueues.get(0),
+                "@QueueName 应优先于 ShouldQueue");
+    }
+
+    @Test
+    void testQueueNameFallsBackToMemoryQueueWhenDispatcherUnavailable() throws InterruptedException {
+        // 未设置 QueueDispatcher（或不可用）时，@QueueName 任务降级到内存队列执行
+        CountDownLatch latch = new CountDownLatch(1);
+        dispatcher.listen(LoginEvent.class, new LogLoginListener(latch));
+
+        dispatcher.dispatch(new LoginEvent("fallback-user"));
+
+        assertTrue(latch.await(5, TimeUnit.SECONDS), "@QueueName 降级内存队列后应仍被执行");
+        assertTrue(LogLoginListener.lastThread.get() != null
+                        && LogLoginListener.lastThread.get().startsWith("jaravel-event"),
+                "应在内存队列线程池中执行，实际线程: " + LogLoginListener.lastThread.get());
     }
 }

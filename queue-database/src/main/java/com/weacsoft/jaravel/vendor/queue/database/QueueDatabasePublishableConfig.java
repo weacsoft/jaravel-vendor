@@ -1,8 +1,5 @@
 package com.weacsoft.jaravel.vendor.queue.database;
 
-import com.weacsoft.jaravel.vendor.core.queue.QueueDriver;
-
-
 import com.weacsoft.jaravel.vendor.core.publish.PublishableConfig;
 
 /**
@@ -10,7 +7,7 @@ import com.weacsoft.jaravel.vendor.core.publish.PublishableConfig;
  * 由 {@code artisan vendor:publish --tag=queue-database} 发布。
  * <p>
  * 发布后在业务工程生成 {@code config/QueueDatabaseConfig.java}，
- * 内含 {@code jaravel.queue.*} 与 {@code jaravel.queue.database.*} 配置项说明。
+ * 内含 {@code jaravel.queue.database.*} 驱动级配置项说明与多连接注册示例。
  */
 public class QueueDatabasePublishableConfig implements PublishableConfig {
 
@@ -26,18 +23,15 @@ public class QueueDatabasePublishableConfig implements PublishableConfig {
 
     @Override
     public String description() {
-        return "数据库队列驱动配置（jobs 表、重试、轮询、worker 线程）";
+        return "数据库队列驱动配置（jobs 表、重试超时）";
     }
 
     @Override
     public String source(String basePackage) {
         return "package " + basePackage + ".config;\n"
-                + "\n"
-                + "import com.weacsoft.jaravel.vendor.core.queue.QueueDriver;\n"
                 + """
 
                 import com.weacsoft.jaravel.vendor.queue.database.QueueDatabaseProperties;
-                import com.weacsoft.jaravel.vendor.core.queue.QueueProperties;
                 import org.springframework.beans.factory.ObjectProvider;
                 import org.springframework.context.annotation.Bean;
                 import org.springframework.context.annotation.Configuration;
@@ -45,7 +39,7 @@ public class QueueDatabasePublishableConfig implements PublishableConfig {
                 import java.util.LinkedHashMap;
 
                 /**
-                 * 队列配置，对齐 Laravel config/queue.php 的 database 驱动。
+                 * 数据库队列驱动配置，对齐 Laravel config/queue.php 的 database 连接。
                  * <p>
                  * 由 {@code artisan vendor:publish --tag=queue-database} 发布生成，可自由修改。
                  *
@@ -53,23 +47,27 @@ public class QueueDatabasePublishableConfig implements PublishableConfig {
                  * <pre>
                  * jaravel:
                  *   queue:
-                 *     driver: sync                   # 队列驱动：sync / database / redis，默认 sync
-                 *     redis-connection: ""           # driver=redis 时使用的 redis 连接名
-                 *     failed-job-retention-days: 7   # 失败任务保留天数，默认 7
+                 *     default-connection: database      # 默认连接（未写 @QueueName 的队列走它）
+                 *     queue-connections:                # 队列名 -> connection 映射（一对多）
+                 *       log: database
+                 *     max-attempts: 3                   # 最大重试次数
+                 *     retry-delay-ms: 1000              # 重试延迟毫秒
+                 *     poll-interval-ms: 1000            # 轮询间隔毫秒
+                 *     worker-threads: 1                 # 每队列工作线程数
+                 *     queues: [default]                 # 要消费的队列名列表
+                 *     auto-start: false                 # 应用启动时是否自动拉起 worker
                  *     database:
-                 *       table: jobs                  # 队列表名，默认 jobs
-                 *       retry-after: 1800            # 任务超时回收秒数，默认 1800
-                 *       max-attempts: 3              # 最大重试次数，默认 3
-                 *       retry-delay-ms: 1000         # 重试间隔毫秒，默认 1000
-                 *       poll-interval-ms: 1000       # 轮询间隔毫秒，默认 1000
-                 *       worker-threads: 1            # worker 线程数，默认 1
-                 *       queues: [default]            # 消费的队列名列表，默认 [default]
-                 *       auto-start: false            # 应用启动时是否自动拉起 worker，默认 false
+                 *       table: jobs                     # 队列表名，默认 jobs
+                 *       retry-after: 1800               # 任务超时回收秒数，默认 1800
                  * </pre>
                  *
                  * <h3>说明</h3>
                  * <ul>
-                 *   <li>本类只读取配置生成一份快照，<b>不会</b>覆盖框架自动装配的 QueueDriver。</li>
+                 *   <li>database 驱动以连接名 {@code database} 注册进 QueueConnectionManager，
+                 *       与 redis 等连接并存；用 {@code @RegisterQueueConnection("database")} 可自定义注册。</li>
+                 *   <li>worker 调优键（max-attempts 等）是全局的，位于 {@code jaravel.queue.*}，
+                 *       不再放在 {@code jaravel.queue.database.*} 下。</li>
+                 *   <li>本类只读取配置生成一份快照，<b>不会</b>覆盖框架自动装配的连接。</li>
                  *   <li>建表可用 {@code artisan queue:table} 生成迁移。</li>
                  *   <li>删除本文件不影响启动。</li>
                  * </ul>
@@ -78,26 +76,15 @@ public class QueueDatabasePublishableConfig implements PublishableConfig {
                 public class QueueDatabaseConfig {
 
                     /**
-                     * 队列生效配置快照。
+                     * 数据库队列生效配置快照。
                      *
-                     * @param queueProvider    QueueProperties 提供者
-                     * @param databaseProvider QueueDatabaseProperties 提供者
+                     * @param databaseProvider QueueDatabaseProperties 提供者（模块未启用时为空）
                      * @return 解析后的配置键值对
                      */
                     @Bean
                     public LinkedHashMap<String, Object> queueDatabaseConfigMetadata(
-                            ObjectProvider<QueueProperties> queueProvider,
                             ObjectProvider<QueueDatabaseProperties> databaseProvider) {
                         LinkedHashMap<String, Object> metadata = new LinkedHashMap<>();
-                        QueueProperties queue = queueProvider.getIfAvailable();
-                        if (queue == null) {
-                            metadata.put("jaravel.queue", "未装配（queue 模块未启用）");
-                        } else {
-                            metadata.put("jaravel.queue.driver", queue.getDriver());
-                            metadata.put("jaravel.queue.redis-connection", queue.getRedisConnection());
-                            metadata.put("jaravel.queue.failed-job-retention-days",
-                                    queue.getFailedJobRetentionDays());
-                        }
                         QueueDatabaseProperties database = databaseProvider.getIfAvailable();
                         if (database == null) {
                             metadata.put("jaravel.queue.database", "未装配（database 队列未启用）");
@@ -105,12 +92,6 @@ public class QueueDatabasePublishableConfig implements PublishableConfig {
                         }
                         metadata.put("jaravel.queue.database.table", database.getTable());
                         metadata.put("jaravel.queue.database.retry-after", database.getRetryAfter());
-                        metadata.put("jaravel.queue.database.max-attempts", database.getMaxAttempts());
-                        metadata.put("jaravel.queue.database.retry-delay-ms", database.getRetryDelayMs());
-                        metadata.put("jaravel.queue.database.poll-interval-ms", database.getPollIntervalMs());
-                        metadata.put("jaravel.queue.database.worker-threads", database.getWorkerThreads());
-                        metadata.put("jaravel.queue.database.queues", database.getQueues());
-                        metadata.put("jaravel.queue.database.auto-start", database.isAutoStart());
                         return metadata;
                     }
                 }

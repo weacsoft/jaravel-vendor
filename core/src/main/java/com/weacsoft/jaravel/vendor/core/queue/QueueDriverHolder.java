@@ -15,7 +15,12 @@ import java.util.List;
  * 若最终没有任何驱动（sync 模式），调用写操作会抛出
  * {@link IllegalStateException} 提示改用同步分发；读操作返回空值，
  * 保证 {@code queue:failed} 等命令不会因空指针抛出异常。
+ *
+ * @deprecated 0.1.4 多连接改造：驱动改经 {@link QueueConnectionManager} 按名称注册，
+ * 「注册时机/使用时机」问题由连接管理器与注册器（{@code QueueConnectionRegistrar}）解决，
+ * 本持有者与 {@code QueueDriverRegistrar} 不再参与自动装配，仅为兼容保留，后续版本移除。
  */
+@Deprecated(since = "0.1.4", forRemoval = true)
 public class QueueDriverHolder implements QueueDriver {
 
     private volatile QueueDriver delegate;

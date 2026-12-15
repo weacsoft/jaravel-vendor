@@ -136,6 +136,11 @@
             <artifactId>queue-database</artifactId>
             <optional>true</optional>
         </dependency>
+        <dependency>
+            <groupId>io.github.lijialong1313</groupId>
+            <artifactId>queue-redis</artifactId>
+            <optional>true</optional>
+        </dependency>
         <!-- 微信 SDK 装配（optional；wechat-sdk 模块零 Spring，纯 SDK + publish 模板） -->
         <dependency>
             <groupId>io.github.lijialong1313</groupId>

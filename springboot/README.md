@@ -98,9 +98,11 @@ com.weacsoft.jaravel.vendor.springboot
 ├── condition
 │   └── OnDriverInUseCondition          // 驱动按需装配条件基类（spring-context Condition）
 ├── queuedatabase
-│   ├── QueueDriverRegistrar            // @RegisterQueueDriver 扫描器（纯类）
-│   ├── OnDatabaseQueueDriverCondition  // 「driver=database」判定
-│   └── OnRedisQueueDriverCondition     // 「driver=redis」判定
+│   ├── QueueDriverRegistrar            // @RegisterQueueDriver 扫描器（纯类，已废弃，不参与自动装配）
+│   ├── OnDatabaseQueueDriverCondition  // 「database 被选用」判定（driver/default-connection/queue-connections）
+│   └── OnRedisQueueDriverCondition     // 「redis 被选用」判定（driver/default-connection/queue-connections）
+├── queueconnection
+│   └── QueueConnectionAutoConfiguration // 队列多连接装配：QueueProperties / QueueConnectionManager / 注册器 / ConnectionQueueDispatcher / QueueWorker
 ├── RouteAuthHandler                    // 路由认证处理器接口（解耦 springboot 对 auth 的 optional 依赖）
 ├── AuthRouteAuthHandler                // auth 存在时的实现：请求前后设置/清理 AuthContext（@ConditionalOnClass）
 ├── DefaultRouteAuthHandler             // auth 模块不存在时的 no-op 回退实现
@@ -110,8 +112,8 @@ com.weacsoft.jaravel.vendor.springboot
     └── MiddlewareAlias                // 中间件别名注解（纯注解，不组合 @Component）
 ```
 
-自动装配注册文件（`META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports`，共 39 项
-（共 39 项，其中 `database.DatabaseAutoConfiguration` /
+自动装配注册文件（`META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports`，共 44 项
+（共 44 项，其中 `database.DatabaseAutoConfiguration` /
 `database\EloquentUserProviderAutoConfiguration`，数据库装配自 database 模块迁入；
 首行 `core.CoreSpringConfiguration` 负责安装 core 所需的 `GlobalBeanProvider`（见下文「解耦适配层」））：
 
@@ -148,6 +150,7 @@ com.weacsoft.jaravel.vendor.springboot.schedule.ScheduleAutoConfiguration
 com.weacsoft.jaravel.vendor.springboot.schedule.SchedulePublishAutoConfiguration
 com.weacsoft.jaravel.vendor.springboot.jblade.ViewAutoConfiguration
 com.weacsoft.jaravel.vendor.springboot.jblade.JbladeArtisanAutoConfiguration
+com.weacsoft.jaravel.vendor.springboot.queueconnection.QueueConnectionAutoConfiguration
 com.weacsoft.jaravel.vendor.springboot.queuedatabase.QueueDatabaseAutoConfiguration
 com.weacsoft.jaravel.vendor.springboot.queuedatabase.RedisQueueAutoConfiguration
 com.weacsoft.jaravel.vendor.springboot.queuedatabase.QueueArtisanAutoConfiguration
@@ -174,9 +177,10 @@ com.weacsoft.jaravel.vendor.springboot.wechat.WechatPublishAutoConfiguration
 - **扫描时机保持原样**：各自动配置类新增一个 `SmartInitializingSingleton` Bean（如
   `cacheStoreRegistrarScanner`），在所有单例初始化完成后调用 `registrar.scan()`，
   与改造前的 `afterSingletonsInstantiated()` 时序完全一致；
-- **queue 配置**：`QueueDatabaseAutoConfiguration` 现直接提供
-  `@ConfigurationProperties(prefix = "jaravel.queue") QueueProperties` Bean（此前由 `@EnableConfigurationProperties` 完成），
-  并自建 `QueueDriverRegistrar`（纯类，`@RegisterQueueDriver` 扫描）；
+- **queue 配置**：`QueueConnectionAutoConfiguration`（`vendor.springboot.queueconnection`）提供
+  `@ConfigurationProperties(prefix = "jaravel.queue") QueueProperties` Bean，并自建
+  `QueueConnectionRegistrar`（纯类，`@RegisterQueueConnection` 扫描，多连接共存）；
+  `QueueDriverRegistrar`（`@RegisterQueueDriver`）已废弃，不再参与自动装配；
 - **条件基类**：`OnDriverInUseCondition` 自 core 迁入本模块 `condition` 包（Spring 条件设施，329 行逻辑原样保留），
   各 `On*DriverCondition` 子类更新基类引用；queue 相关的 `OnDatabaseQueueDriverCondition` /
   `OnRedisQueueDriverCondition` 自 queue-database 迁入本模块 `queuedatabase` 包（避免反向依赖）；
@@ -642,8 +646,9 @@ returnValue == null？
 | `ScheduleAutoConfiguration` | `@AutoConfiguration`（`vendor.springboot.schedule`，`jaravel.schedule.enabled` 默认开 + `@EnableScheduling`） | imports 文件 | 定时任务装配：`Schedule` / `ScheduleRegistrar`（扫 `@RegisterSchedule`）/ `ScheduleRunner`（Spring `@Scheduled` 每分钟扫描）/ 分布式锁管理器 |
 | `SchedulePublishAutoConfiguration` | `@AutoConfiguration`（`vendor.springboot.schedule`，无运行条件） | imports 文件 | 注册 `schedule` 发布 tag（`enabled=false` 时也可 `vendor:publish`） |
 | `WireAutoConfiguration` | `@AutoConfiguration`（`vendor.springboot.wire`，`jaravel.wire.enabled` 默认开） | imports 文件 | Wire 响应式 UI 装配：构造器应用 `WireProperties`（auto-inject-js/js-path/排除节/组件模板映射）到 `WireManager`；注册 wire.js 静态发布 |
-| `QueueDatabaseAutoConfiguration` | `@AutoConfiguration`（`vendor.springboot.queuedatabase`） | imports 文件 | 队列 database 驱动装配：`QueueDatabaseProperties`（@Bean 绑定）/ `DatabaseQueueDriver`（@Conditional(OnDatabaseQueueDriverCondition)+DataSource）/ `QueueDriverHolder`/Registrar/`DatabaseQueueWorker`/`DatabaseQueueDispatcher` |
-| `RedisQueueAutoConfiguration` | `@AutoConfiguration`（`vendor.springboot.queuedatabase`，beforeQueueDatabase；redis 在场+driver=redis） | imports 文件 | redis 队列驱动装配：`RedisQueueDriver`（复用 database 配置段的 retry-after 等参数） |
+| `QueueConnectionAutoConfiguration` | `@AutoConfiguration`（`vendor.springboot.queueconnection`） | imports 文件 | 队列多连接装配（0.1.4）：`QueueProperties`（@Bean 绑定 `jaravel.queue.*`）/ `QueueConnectionManager`（默认连接 + 队列名→connection 映射）/ `QueueConnectionRegistrar`（扫 `@RegisterQueueConnection`，多连接共存）/ `ConnectionQueueDispatcher` / `QueueWorker`（event 桥接，内部类 `@ConditionalOnClass` 守卫，`jaravel.queue.auto-start` 控制启动） |
+| `QueueDatabaseAutoConfiguration` | `@AutoConfiguration`（`vendor.springboot.queuedatabase`） | imports 文件 | 队列 database 驱动装配：`QueueDatabaseProperties`（@Bean 绑定）/ `DatabaseQueueDriver`（@Conditional(OnDatabaseQueueDriverCondition)+DataSource，去全局唯一限制）/ 连接注册器（以连接名 `database` 注册进 `QueueConnectionManager`） |
+| `RedisQueueAutoConfiguration` | `@AutoConfiguration`（`vendor.springboot.queuedatabase`，redis 在场+显式选用 redis） | imports 文件 | redis 队列驱动装配：`QueueRedisProperties`（@Bean 绑定 `jaravel.queue.redis.*`）/ `RedisQueueDriver`（queue-redis 模块，连接参数 `connection` 空回退 deprecated `jaravel.queue.redis-connection`）/ 连接注册器（以连接名 `redis` 注册进 `QueueConnectionManager`） |
 | `QueueArtisanAutoConfiguration` | `@AutoConfiguration`（`vendor.springboot.queuedatabase`，artisan 在场时） | imports 文件 | 注册 `queue:table` artisan 命令（纯 `QueueTableCommand`，位于 queue-database 模块） |
 | `BladeIntegrationConfiguration` | `@AutoConfiguration`（`@ConditionalOnClass(BladeFunctions)`） | imports 文件 | Blade/jblade 专属装配：注册 `BladeDirectiveRegistrar` + 模板内置指令（csrf_token() 等）；**仅在 classpath 存在 jblade 时启用**，无 jblade 的应用不受影响 |
 | `wechat.WechatAutoConfiguration` | `@AutoConfiguration`（`vendor.springboot.wechat`，`jaravel.wechat.enabled` 默认开，`@ConditionalOnClass(OkHttpClient)`） | imports 文件 | 微信 SDK 装配：`wechatHttpClient` / `accessTokenManager` / `officialAccountService` / `miniProgramService` / `wechatOAuth` / `wechatOAuthMiddleware` / 两个 `@Register*` 注册器；`WechatProperties`（纯 POJO，位于 wechat-sdk 模块）经 `@ConfigurationProperties` 绑定 |

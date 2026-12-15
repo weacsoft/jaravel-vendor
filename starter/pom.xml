@@ -81,6 +81,7 @@
              wechat-sdk        微信公众号 / 小程序 API（对齐 overtrue/laravel-wechat）
              wire              Laravel Livewire 风格的部分更新模块
              queue-database    数据库队列驱动（Java 有原生多线程，队列非强制，按需启用）
+             queue-redis      Redis 队列驱动（引入 redis 模块后按需启用）
              jwt               JWT 认证（auth 的可选 Guard 扩展）
              注：storage 已升级为基础必选模块（见上方），不再列为可选。
         -->

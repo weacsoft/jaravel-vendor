@@ -1,4 +1,4 @@
-package com.weacsoft.jaravel.vendor.queue.database;
+package com.weacsoft.jaravel.vendor.queue.redis;
 
 import com.weacsoft.jaravel.vendor.core.queue.QueueDriver;
 import com.weacsoft.jaravel.vendor.core.queue.QueuedJob;
@@ -45,7 +45,8 @@ import java.util.Map;
  *
  * <h3>依赖</h3>
  * 必须依赖 {@code redis} 模块提供 {@link RedisManager}。构造时 redisManager 为 null 将抛出异常。
- * 该驱动通过条件装配按需启用（{@link RedisQueueAutoConfiguration}），未引入 redis 时自动回退到 database 驱动。
+ * 多连接改造后本驱动经 {@code QueueConnectionManager} 注册为命名连接（如 {@code redis}），
+ * 与其他连接（database 等）并存，不再存在「未引入 redis 时回退 database 驱动」逻辑。
  */
 public class RedisQueueDriver implements QueueDriver {
 
