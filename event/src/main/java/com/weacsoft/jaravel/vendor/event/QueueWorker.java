@@ -1,10 +1,9 @@
-package com.weacsoft.jaravel.vendor.queue.database;
+package com.weacsoft.jaravel.vendor.event;
 
 import com.weacsoft.jaravel.vendor.core.lookup.BeanLookup;
+import com.weacsoft.jaravel.vendor.core.queue.QueueConnectionManager;
 import com.weacsoft.jaravel.vendor.core.queue.QueueDriver;
 import com.weacsoft.jaravel.vendor.core.queue.QueuedJob;
-
-
 import com.weacsoft.jaravel.vendor.json.Json;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
@@ -14,13 +13,17 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 
 /**
- * 数据库队列工作线程，对齐 Laravel {@code php artisan queue:work}。
+ * 多连接队列工作线程，对齐 Laravel {@code php artisan queue:work}。
  * <p>
- * 持续轮询数据库队列，弹出到期任务并执行。支持多队列、多线程消费。
+ * 由 queue-database 的 {@code DatabaseQueueWorker} 泛化迁移而来：不再绑定单一
+ * {@link QueueDriver}，而是每轮轮询时经 {@link QueueConnectionManager} 按队列名
+ * 解析目标 connection 的驱动——队列名 → connection 映射（如 {@code "log" -> "database"}）
+ * 决定任务从哪个连接弹出，未命中映射的队列回落默认 connection。
  *
  * <h3>任务执行</h3>
  * 任务负载（payload）为 JSON 格式，包含：
@@ -33,24 +36,19 @@ import java.util.concurrent.TimeUnit;
  * 将事件数据反序列化后调用监听器的 {@code handle} 方法。
  *
  * <h3>多实例消费</h3>
- * 多个应用实例可同时运行 worker，通过数据库行锁竞争任务，
+ * 多个应用实例可同时运行 worker，数据库驱动经行锁竞争任务，
  * 同一任务只会被一个实例获取并执行。
  *
  * <h3>重试机制</h3>
  * 任务执行失败时，若尝试次数未超过最大重试次数，则释放任务并设置重试延迟；
  * 超过最大重试次数则删除任务（或移入失败任务表）。
- *
- * <h3>Spring 解耦</h3>
- * 监听器 bean 获取改经 {@link BeanLookup} SPI（core 纯接口，
- * Spring 宿主由 {@code ContextBeanProvider} 适配 {@code ApplicationContext}），
- * 本类不再直接依赖 Spring。
  */
-public class DatabaseQueueWorker {
+public class QueueWorker {
 
-    private static final Logger logger = LoggerFactory.getLogger(DatabaseQueueWorker.class);
+    private static final Logger logger = LoggerFactory.getLogger(QueueWorker.class);
 
-    /** 队列驱动 */
-    private final QueueDriver driver;
+    /** 多连接管理器：队列名 → connection → 驱动 */
+    private final QueueConnectionManager manager;
 
     /** Bean 查找 SPI，用于获取监听器 bean */
     private final BeanLookup beanLookup;
@@ -77,7 +75,7 @@ public class DatabaseQueueWorker {
      * 否则轮询线程会把大量任务提前 reserve（进程重启后它们在 visibility timeout 内无人可消费），
      * 且内存随 pop 线性增长。
      */
-    private final java.util.concurrent.Semaphore inFlight;
+    private final Semaphore inFlight;
 
     /** 工作线程 */
     private final Map<String, Thread> workerThreads = new ConcurrentHashMap<>();
@@ -86,20 +84,20 @@ public class DatabaseQueueWorker {
     private volatile boolean running = false;
 
     /**
-     * 构造数据库队列工作线程。
+     * 构造多连接队列工作线程。
      *
-     * @param driver           队列驱动
-     * @param beanLookup       Bean 查找 SPI（Spring 宿主传 {@code ContextBeanProvider}，非 Spring 宿主传 Map 版适配器或 {@code null}）
-     * @param queues           要消费的队列名列表
-     * @param maxAttempts      最大重试次数
-     * @param retryDelayMs     重试延迟毫秒
-     * @param pollIntervalMs   轮询间隔毫秒
-     * @param workerThreads    每队列工作线程数
+     * @param manager        队列连接管理器（按队列名解析目标 connection 的驱动）
+     * @param beanLookup     Bean 查找 SPI（Spring 宿主传 {@code ContextBeanProvider}，非 Spring 宿主传 Map 版适配器或 {@code null}）
+     * @param queues         要消费的队列名列表
+     * @param maxAttempts    最大重试次数
+     * @param retryDelayMs   重试延迟毫秒
+     * @param pollIntervalMs 轮询间隔毫秒
+     * @param workerThreads  每队列工作线程数
      */
-    public DatabaseQueueWorker(QueueDriver driver, BeanLookup beanLookup,
-                               List<String> queues, int maxAttempts, long retryDelayMs,
-                               long pollIntervalMs, int workerThreads) {
-        this.driver = driver;
+    public QueueWorker(QueueConnectionManager manager, BeanLookup beanLookup,
+                       List<String> queues, int maxAttempts, long retryDelayMs,
+                       long pollIntervalMs, int workerThreads) {
+        this.manager = manager;
         this.beanLookup = beanLookup;
         this.queues = queues;
         this.maxAttempts = maxAttempts;
@@ -108,17 +106,17 @@ public class DatabaseQueueWorker {
         int capacity = Math.max(1, queues.size() * workerThreads);
         // 背压：有界队列 + 许可（inFlight）双重约束，避免无界 pop 导致任务提前 reserve、
         // 内存随提交线性增长。
-        this.executor = new java.util.concurrent.ThreadPoolExecutor(
-                capacity, capacity, 0L, java.util.concurrent.TimeUnit.MILLISECONDS,
+        this.executor = new ThreadPoolExecutor(
+                capacity, capacity, 0L, TimeUnit.MILLISECONDS,
                 new java.util.concurrent.ArrayBlockingQueue<>(capacity),
                 r -> {
                     Thread t = new Thread(r, "jaravel-queue-worker-" + System.nanoTime());
                     t.setDaemon(true);
                     return t;
                 },
-                new java.util.concurrent.ThreadPoolExecutor.CallerRunsPolicy());
+                new ThreadPoolExecutor.CallerRunsPolicy());
         // 允许在飞任务数 = 2 × 槽位（1 个在执行 + 1 个排队），既不打塌吞吐也保证有上界
-        this.inFlight = new java.util.concurrent.Semaphore(capacity * 2);
+        this.inFlight = new Semaphore(capacity * 2);
     }
 
     /**
@@ -139,12 +137,19 @@ public class DatabaseQueueWorker {
     }
 
     /**
-     * 工作循环：持续轮询指定队列。
+     * 工作循环：持续轮询指定队列（每轮按队列名解析目标连接的驱动）。
      */
     private void workLoop(String queueName) {
         logger.info("[queue-worker] 队列 '{}' 工作线程启动", queueName);
         while (running) {
             try {
+                // 每轮解析目标连接的驱动：队列名 → connection → 驱动。
+                // 解析不到（该队列未映射且无默认连接）时等待连接注册后再消费。
+                QueueDriver driver = manager.driverForQueue(queueName);
+                if (driver == null) {
+                    Thread.sleep(pollIntervalMs);
+                    continue;
+                }
                 // 背压：先取得许可再 pop —— 保证「已 reserve 但尚未执行」的任务数有上界。
                 inFlight.acquire();
                 QueuedJob job;
@@ -164,7 +169,7 @@ public class DatabaseQueueWorker {
                 QueuedJob acquired = job;
                 executor.submit(() -> {
                     try {
-                        executeJob(acquired);
+                        executeJob(acquired, driver);
                     } finally {
                         inFlight.release();
                     }
@@ -187,8 +192,10 @@ public class DatabaseQueueWorker {
 
     /**
      * 执行单个任务。
+     *
+     * @param driver 本轮解析到的目标连接驱动（与 pop 时一致，保证 delete/release/fail 作用于同一后端）
      */
-    private void executeJob(QueuedJob job) {
+    private void executeJob(QueuedJob job, QueueDriver driver) {
         try {
             logger.info("[queue-worker] 执行任务: {}", job);
 

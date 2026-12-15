@@ -17,6 +17,12 @@
 ### Changed（变更）
 
 - **plugin-jar-core**：`SharedClassLoader` 类加载顺序重写为 findLoadedClass → 白名单委托宿主 → 自身 findClass → 父委托（原为 findLoadedClass → 自身 findClass → 父委托）。
+- **队列多连接改造（0.1.4 追加）**：对齐 Laravel `config/queue.php` 的多 connections 设计——
+  - **core**：新增 `QueueConnectionManager`（连接注册表：命名 connection 多实例 + 队列名→connection 映射一对多 + 可配置默认连接）与 `@RegisterQueueConnection(value, defaultConnection)` 注解（命名多实例注册队列驱动）；`RegisterQueueDriver` / `QueueDriverHolder` / `QueueDriverRegistrar` 标记 `@Deprecated` 并移出自动装配。
+  - **event**：新增 `@QueueName("name")` 任务注解（标在监听器上指定队列名）、`ConnectionQueueDispatcher`（按队列名解析 connection 分发，未注册连接降级内存队列）、`QueueWorker`（多连接后台工作线程，泛化自原 `DatabaseQueueWorker`）；`EventDispatcher` 派发优先级改为 `@QueueName` → `@ShouldQueue` → `queueEnabled` → 同步。
+  - **queue-database**：`DatabaseQueueDispatcher` / `DatabaseQueueDispatcherTest` / `DatabaseQueueWorker` 删除（泛化到 event）；`RedisQueueDriver` / `RedisQueueDriverTest` 迁往 queue-redis；`QueueDatabaseProperties` 精简为 `table` / `retry-after`（worker 调优键上移 `jaravel.queue.*`）。
+  - **queue-redis（新模块）**：`RedisQueueDriver` 迁包 `com.weacsoft.jaravel.vendor.queue.redis`，新增 `QueueRedisProperties`（`jaravel.queue.redis.*`）与 `QueueRedisPublishableConfig`（tag `queue-redis`）；Lua 原子脚本（migrate-due/claim/release）语义不变。
+  - **springboot**：新增 `QueueConnectionAutoConfiguration`（queueProperties / queueConnectionManager / 注册器 / ConnectionQueueDispatcher / QueueWorker）；`QueueDatabaseAutoConfiguration` 与 `RedisQueueAutoConfiguration` 改为按连接名注册（`database` / `redis` 可并存），条件类扩展识别 `default-connection` / `queue-connections.*`；worker 配置键自 `jaravel.queue.database.*` 迁至 `jaravel.queue.*`（`queues` / `max-attempts` / `retry-delay-ms` / `poll-interval-ms` / `worker-threads` / `auto-start`）。
 
 
 

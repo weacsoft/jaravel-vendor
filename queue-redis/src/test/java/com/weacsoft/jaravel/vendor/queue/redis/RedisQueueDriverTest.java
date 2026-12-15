@@ -1,4 +1,4 @@
-package com.weacsoft.jaravel.vendor.queue.database;
+package com.weacsoft.jaravel.vendor.queue.redis;
 
 import com.weacsoft.jaravel.vendor.core.queue.QueuedJob;
 import com.weacsoft.jaravel.vendor.redis.RedisManager;

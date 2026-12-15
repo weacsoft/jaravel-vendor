@@ -372,7 +372,7 @@ EventDispatcher.dispatch(event)
 
 ### 实现方
 
-- `queue-database` 模块提供 `DatabaseQueueDriver` 实现（通过 `DatabaseQueueDispatcher` 适配）
+- `queue-database` / `queue-redis` 模块提供 `QueueDriver` 实现（0.1.4 起经 `ConnectionQueueDispatcher` 按队列名解析 connection 适配）
 - 业务方也可自定义实现，通过 Spring bean 注入自动生效
 
 ### 使用示例

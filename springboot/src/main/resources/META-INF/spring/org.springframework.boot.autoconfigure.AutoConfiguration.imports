@@ -34,6 +34,7 @@ com.weacsoft.jaravel.vendor.springboot.schedule.ScheduleAutoConfiguration
 com.weacsoft.jaravel.vendor.springboot.schedule.SchedulePublishAutoConfiguration
 com.weacsoft.jaravel.vendor.springboot.jblade.ViewAutoConfiguration
 com.weacsoft.jaravel.vendor.springboot.jblade.JbladeArtisanAutoConfiguration
+com.weacsoft.jaravel.vendor.springboot.queueconnection.QueueConnectionAutoConfiguration
 com.weacsoft.jaravel.vendor.springboot.queuedatabase.QueueDatabaseAutoConfiguration
 com.weacsoft.jaravel.vendor.springboot.queuedatabase.RedisQueueAutoConfiguration
 com.weacsoft.jaravel.vendor.springboot.queuedatabase.QueueArtisanAutoConfiguration

@@ -11,6 +11,11 @@ import org.slf4j.LoggerFactory;
 /**
  * 扫描 {@link RegisterQueueDriver @RegisterQueueDriver} 注解方法，
  * 注册全局唯一的 {@link QueueDriver}。
+ *
+ * <p>
+ * @deprecated 0.1.4 多连接改造：唯一驱动注册已由 core 的 {@code QueueConnectionRegistrar}
+ * （扫描 {@code @RegisterQueueConnection}，多连接共存）取代。本类不再参与自动装配，
+ * 仅为兼容保留，后续版本移除。
  * <p>
  * 继承 core 的纯 {@link SingletonRegistrar}，具备<b>唯一性约束</b>：
  * 存在多个注册项时启动报错，除非其中一个显式声明 {@code override = true}。
@@ -30,6 +35,7 @@ import org.slf4j.LoggerFactory;
  * 能力，随队列装配一并迁入 springboot，与 {@code QueueDatabaseAutoConfiguration} 同包，
  * 使 {@code core.queue} 只保留纯契约（QueuedJob / QueueDriver / QueueDriverHolder / RegisterQueueDriver）。
  */
+@Deprecated(since = "0.1.4", forRemoval = true)
 public class QueueDriverRegistrar extends SingletonRegistrar<RegisterQueueDriver, QueueDriver> {
 
     private static final Logger log = LoggerFactory.getLogger(QueueDriverRegistrar.class);

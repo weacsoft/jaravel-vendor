@@ -1,31 +1,27 @@
-package com.weacsoft.jaravel.vendor.queue.database;
+package com.weacsoft.jaravel.vendor.event;
 
 import com.weacsoft.jaravel.vendor.core.lookup.BeanLookup;
+import com.weacsoft.jaravel.vendor.core.queue.QueueConnectionManager;
 import com.weacsoft.jaravel.vendor.core.queue.QueueDriver;
-
-
-import com.weacsoft.jaravel.vendor.event.Event;
-import com.weacsoft.jaravel.vendor.event.Listener;
-import com.weacsoft.jaravel.vendor.event.QueueDispatcher;
 import com.weacsoft.jaravel.vendor.json.Json;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 
 /**
- * 持久化队列分发器，对齐 Laravel {@code Illuminate\Queue\Queue::push}。
+ * 多连接持久化队列分发器，对齐 Laravel {@code Illuminate\Queue\Queue::push}。
  * <p>
- * 实现 {@link QueueDispatcher} 接口，将实现了 {@link com.weacsoft.jaravel.vendor.event.ShouldQueue}
- * 的事件监听器分发到 {@link QueueDriver}（数据库或 Redis），实现多实例消费与任务持久化。
- * <p>
- * 由 {@link com.weacsoft.jaravel.vendor.event.EventDispatcher} 在监听器实现 {@code ShouldQueue}
- * 且 {@link QueueDispatcher} 可用时优先调用，替代内存队列。
+ * 实现 {@link QueueDispatcher} 接口，把队列化监听器分发到持久化后端。与旧的
+ * {@code DatabaseQueueDispatcher}（绑定单一驱动）不同，本类经
+ * {@link QueueConnectionManager} <b>按队列名解析 connection</b>：
+ * 队列名 → connection 映射（{@code "log" -> "database"}）决定任务落到哪个连接，
+ * 未命中映射的队列回落默认 connection，对齐 Laravel {@code config/queue.php}
+ * 的多连接 + 队列路由设计。
  *
  * <h3>负载格式</h3>
- * 任务负载（payload）为 JSON，由 {@link DatabaseQueueWorker} 反序列化执行：
+ * 任务负载（payload）为 JSON，由 {@link QueueWorker} 反序列化执行：
  * <ul>
  *   <li>{@code listenerClass}：监听器全限定类名</li>
  *   <li>{@code listenerBeanName}：监听器宿主 bean 名（可选，优先用于获取 bean）</li>
@@ -34,33 +30,38 @@ import java.util.Map;
  * </ul>
  *
  * <h3>Spring 解耦</h3>
- * 监听器 bean 名解析改经 {@link BeanLookup} SPI（core 纯接口，
- * Spring 宿主由 {@code ContextBeanProvider} 适配 {@code ApplicationContext}），
- * 本类不再直接依赖 Spring。
+ * 监听器 bean 名解析经 {@link BeanLookup} SPI（core 纯接口），本类不依赖 Spring。
  */
-public class DatabaseQueueDispatcher implements QueueDispatcher {
+public class ConnectionQueueDispatcher implements QueueDispatcher {
 
-    private static final Logger logger = LoggerFactory.getLogger(DatabaseQueueDispatcher.class);
+    private static final Logger logger = LoggerFactory.getLogger(ConnectionQueueDispatcher.class);
 
-    /** 队列驱动（数据库 / Redis） */
-    private final QueueDriver driver;
+    /** 多连接管理器：队列名 → connection → 驱动 */
+    private final QueueConnectionManager manager;
 
     /** Bean 查找 SPI，用于解析监听器 bean 名 */
     private final BeanLookup beanLookup;
 
     /**
-     * 构造持久化队列分发器。
+     * 构造多连接持久化队列分发器。
      *
-     * @param driver     队列驱动
+     * @param manager    队列连接管理器（提供队列名 → connection 解析）
      * @param beanLookup Bean 查找 SPI（Spring 宿主传 {@code ContextBeanProvider}，非 Spring 宿主传 Map 版适配器或 {@code null}）
      */
-    public DatabaseQueueDispatcher(QueueDriver driver, BeanLookup beanLookup) {
-        this.driver = driver;
+    public ConnectionQueueDispatcher(QueueConnectionManager manager, BeanLookup beanLookup) {
+        this.manager = manager;
         this.beanLookup = beanLookup;
     }
 
     @Override
     public void dispatch(String queueName, Object listener, Event event, long delayMs) {
+        // 按队列名解析目标连接的驱动；解析不到（无映射且无默认连接）则抛异常，
+        // 由 EventDispatcher 捕获后降级为内存队列，保证事件至少一次投递的语义不变。
+        QueueDriver driver = manager.driverForQueue(queueName);
+        if (driver == null) {
+            throw new IllegalStateException("队列 [" + queueName + "] 未解析到任何队列连接，"
+                    + "请注册 connection 或配置 jaravel.queue.default-connection / queue-connections");
+        }
         try {
             Map<String, Object> payload = new LinkedHashMap<>(4);
             payload.put("listenerClass", listener.getClass().getName());
@@ -78,8 +79,9 @@ public class DatabaseQueueDispatcher implements QueueDispatcher {
 
             String json = Json.stringify(payload);
             long jobId = driver.push(queueName, json, delayMs);
-            logger.debug("[queue-dispatcher] 分发任务: queue={}, jobId={}, listener={}, event={}, delayMs={}",
-                    queueName, jobId, listener.getClass().getName(), event.getClass().getName(), delayMs);
+            logger.debug("[queue-dispatcher] 分发任务: queue={}, connection={}, jobId={}, listener={}, event={}, delayMs={}",
+                    queueName, manager.resolveConnection(queueName), jobId,
+                    listener.getClass().getName(), event.getClass().getName(), delayMs);
         } catch (Exception e) {
             logger.error("[queue-dispatcher] 分发任务失败: queue={}, listener={}, event={} - {}",
                     queueName, listener.getClass().getName(), event.getClass().getName(), e.getMessage(), e);
@@ -90,32 +92,23 @@ public class DatabaseQueueDispatcher implements QueueDispatcher {
     /**
      * 队列分发器是否可用。
      * <p>
-     * 只要底层 {@link QueueDriver} 存在即视为可用。
+     * 只要 {@link QueueConnectionManager} 注册了任意连接即视为可用。
      *
      * @return true 表示可用
      */
     @Override
     public boolean isAvailable() {
-        return driver != null;
+        return manager != null && manager.hasAnyConnection();
     }
 
     /**
-     * @return 底层队列驱动
-     */
-    public QueueDriver getDriver() {
-        return driver;
-    }
-
-    /**
-     * 便捷方法：直接推送原始 payload 到队列。
+     * 便捷方法：直接推送事件到队列（无延迟）。
      *
      * @param queueName 队列名
      * @param listener  监听器
      * @param event     事件
-     * @return 任务 ID
      */
-    public long push(String queueName, Listener<?> listener, Event event) {
+    public void push(String queueName, Listener<?> listener, Event event) {
         dispatch(queueName, listener, event, 0);
-        return 0;
     }
 }

@@ -71,6 +71,8 @@
         <module>schedule</module>
         <!-- 数据库队列驱动 -->
         <module>queue-database</module>
+        <!-- Redis 队列驱动（可选，引入后可将队列连接注册为 redis） -->
+        <module>queue-redis</module>
         <module>springboot</module>
         <module>starter</module>
         <!-- 插件系统模块（可选，按需引入） -->
@@ -235,6 +237,11 @@
             <dependency>
                 <groupId>io.github.lijialong1313</groupId>
                 <artifactId>queue-database</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.github.lijialong1313</groupId>
+                <artifactId>queue-redis</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>

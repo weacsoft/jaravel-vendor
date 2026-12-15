@@ -19,7 +19,8 @@
 | `@RegisterCacheStore` | cache | `CacheStore` | ✅ 命名多实例 | 缓存 store，`defaultStore = true` 设为默认 |
 | `@RegisterDisk` | storage | `DiskDefinition` / `Filesystem` | ✅ 命名多实例 | 文件磁盘，`defaultDisk = true` 设为默认 |
 | `@RegisterConnection` | database | `GaarasonDataSource` | ✅ 命名多实例 | 数据源连接 |
-| `@RegisterQueueDriver` | core（queue-database 使用） | `QueueDriver` | ❌ **全局唯一** | 队列驱动（注解定义在 core 模块） |
+| `@RegisterQueueDriver` | core（queue-database 使用） | `QueueDriver` | ❌ 全局唯一（**已废弃**） | 队列驱动（旧「唯一驱动」注册，0.1.4 起被 `@RegisterQueueConnection` 取代，保留至后续版本移除） |
+| `@RegisterQueueConnection` | core（queue-database / queue-redis 使用） | `QueueDriver` | ✅ 命名多实例（connection） | 队列连接，`defaultConnection = true` 设为默认；队列名经「队列名 → connection」映射路由（见 §3.8） |
 | `@RegisterCommand` | artisan | `ArtisanCommand` | ✅ 命名多实例 | Artisan 命令（通过 CommandRegistrar 注册到 ArtisanApplication，不作为 Spring Bean） |
 | `@RegisterDirective` | jblade | `Handler` / `Condition` | ✅ 命名多实例 | Blade 自定义指令 |
 | `@RegisterView` | jblade | `View` | ✅ 命名多实例 | 自定义视图 |
@@ -35,9 +36,14 @@
 **命名多实例**（guard / provider / cache store / disk / directive / view）：
 一个应用可注册任意多个不同名字的实例，通过名称选用，同名后注册者覆盖先注册者。
 
-**全局唯一**（SessionStore / QueueDriver）：这类组件语义上只能有一个
-（如：会话存储于何处、任务投递到哪个队列）。框架**强制唯一性**，
+**全局唯一**（SessionStore）：这类组件语义上只能有一个
+（如：会话存储于何处）。框架**强制唯一性**，
 扫描到多个时**启动直接报错**，避免隐式歧义。
+
+> **queue 的多连接例外**：队列驱动曾是「全局唯一」，0.1.4 起改为**多连接**设计——
+> 每个驱动以名称注册为一个 connection（`@RegisterQueueConnection("database")`），
+> database / redis 可并存；「队列名 → connection」映射（`jaravel.queue.queue-connections.*`）
+> 决定任务落到哪个连接，未命中映射的队列回落默认连接（对齐 Laravel `config/queue.php`）。
 
 需要覆盖框架默认时，使用 `override = true`：
 
@@ -96,8 +102,8 @@ public SessionStore mySessionStore() { ... }
 | **session-redis** | `redis` | `jaravel.session.driver: redis` | 不装配，Session 回退 `CookieSessionStore` |
 | **redis-cache** | `redis` | 任一 `jaravel.cache.stores.*.driver: redis` | 不装配，不连接 Redis |
 | **cache 的 database 驱动** | `database` | 任一 `jaravel.cache.stores.*.driver: database` | 不装配，无需数据源 |
-| **queue-database (redis)** | `redis` | `jaravel.queue.driver: redis` | 不装配，回退 `sync` |
-| **queue-database (database)** | `database` | `jaravel.queue.driver: database` | 不装配，回退 `sync` |
+| **queue-redis** | `redis` | `jaravel.queue.driver: redis` / `jaravel.queue.default-connection: redis` / 任一 `jaravel.queue.queue-connections.*: redis` | 不装配，回退 `sync` |
+| **queue-database** | `database` | `jaravel.queue.driver: database` / `jaravel.queue.default-connection: database` / 任一 `jaravel.queue.queue-connections.*: database` | 不装配，回退 `sync` |
 | **auth (session 守卫)** | `session` | 任一 `jaravel.auth.guards.*.driver: session` 或**未写 driver（默认回退）** | —（自身即默认回退） |
 | **auth (jwt 守卫)** | `jwt` | 任一 `jaravel.auth.guards.*.driver: jwt` | 不装配（**JWT 不在默认回退之列**） |
 | **storage (local 磁盘)** | `local` / `public` | 任一 `jaravel.storage.disks.*.driver: local` 或**未写 driver（默认回退）** | —（自身即默认回退） |
@@ -144,7 +150,7 @@ plugin-* 等）默认启用，通过 `jaravel.<模块>.enabled: false` 关闭。
 |------|---------|--------------|
 | **cache** | `redis`（引入 redis-cache 并选用）/ `database`（选用且有连接）/ `file` | **array 内存驱动**（进程内，重启丢失） |
 | **storage** | `database` 磁盘（有连接，自动建表） | **local 文件驱动**，根目录 `storage/app` |
-| **queue** | `driver=redis` + redis / `driver=database` + 数据库连接 | **sync 同步模式**，任务在当前线程立即执行 |
+| **queue** | 引入 queue-redis + `driver=redis` / queue-database + `driver=database`（0.1.4 起支持多连接并存，队列名可映射到任一连接） | **sync 同步模式**，任务在当前线程立即执行 |
 | **session** | 引入 session-redis **且** `driver=redis` → `RedisSessionStore`（多机同步） | **CookieSessionStore**（Servlet HttpSession） |
 | **auth** | 引入 jwt → `jwt` 守卫驱动可用（严格按需） | 仅 `session` 守卫驱动（写了 guards 但未写 driver 时默认回退为 session） |
 | **artisan** | 引入 artisan → 各模块注册各自命令 | **不注册任何命令**，不影响 HTTP 服务 |
@@ -240,8 +246,9 @@ artisan 在各模块的 pom 中均为 `optional`。模块注册命令的方式�
 > **注意**：执行 `artisan queue:table` 会在工程迁移目录生成一个迁移文件，包含
 > `jobs` 和 `failed_jobs` 两张表的建表代码。随后执行 `artisan migrate` 即可创建表。
 
-队列消费者 `DatabaseQueueWorker` 是**后台 Bean**，
-由 `jaravel.queue.database.auto-start` 控制随应用启动（默认 `false`），**不是** artisan 命令。
+队列消费者 `QueueWorker`（event 模块）是**后台 Bean**，
+消费队列名由 `jaravel.queue.queues` 列表指定，
+由 `jaravel.queue.auto-start` 控制随应用启动（默认 `false`），**不是** artisan 命令。
 
 ### 3.3 auth 模块
 
@@ -281,6 +288,44 @@ artisan 在各模块的 pom 中均为 `optional`。模块注册命令的方式�
 缓存走内存、存储走本地文件、队列走同步执行、Session 走 Cookie，
 **无需数据库、无需 Redis、无需 artisan**。
 
+### 3.8 queue-redis 模块
+
+Redis 队列驱动（0.1.4 新增模块，`com.weacsoft.jaravel.vendor.queue.redis`）。
+
+**依赖**：`redis`（提供 `RedisManager`）、`core`、`jackson-databind`。零 Spring 依赖。
+
+**配置**（`jaravel.queue.redis.*`）：
+
+```yaml
+jaravel:
+  queue:
+    redis:
+      connection: ""            # Redis 连接名；留空走 RedisManager 默认连接
+      retry-after: 1800         # 任务预留超时（秒），超时后回队重试
+      failed-job-retention-days: 7   # 失败任务保留天数
+```
+
+**多连接用法**：
+
+```java
+@RegisterQueueConnection("redis")
+public RedisQueueDriver redisQueueDriver(RedisManager redisManager) { ... }
+```
+
+```yaml
+jaravel:
+  queue:
+    default-connection: database
+    queue-connections:
+      log: database
+      mail: redis
+```
+
+驱动以连接名 `redis` 注册进 `QueueConnectionManager`，与 `database` 并存；
+`@QueueName("mail")` 的任务经映射落到 redis 连接，未写注解的走默认连接。
+`RedisQueueDriver` 的延迟/重试/失败归档语义与 queue-database 对齐（Lua 原子脚本实现，
+键前缀默认 `jaravel:queue`，见 queue-redis/README.md）。
+
 ---
 
 ## 四、快速对照：Laravel → Jaravel
@@ -291,10 +336,10 @@ artisan 在各模块的 pom 中均为 `optional`。模块注册命令的方式�
 | `config/auth.php` providers | `@RegisterProvider` |
 | `config/cache.php` stores | `@RegisterCacheStore` |
 | `config/filesystems.php` disks | `@RegisterDisk` |
-| `config/queue.php` connections | `@RegisterQueueDriver` |
+| `config/queue.php` connections | `@RegisterQueueConnection`（队列名→connection 映射：`@QueueName` + `jaravel.queue.queue-connections`） |
 | `config/database.php` connections | `@RegisterConnection` |
 | `Blade::directive()` | `@RegisterDirective` |
 | `Blade::if()` | `@RegisterDirective(condition = true)` |
 | `php artisan vendor:publish` | `artisan vendor:publish` |
 | `php artisan migrate` | `artisan migrate` |
-| `php artisan queue:work` | 无对应命令：消费由后台 Bean `DatabaseQueueWorker` 承担 |
+| `php artisan queue:work` | 无对应命令：消费由后台 Bean `QueueWorker` 承担 |

@@ -9,7 +9,8 @@ package com.weacsoft.jaravel.vendor.event;
  *
  * <h3>实现方</h3>
  * <ul>
- *   <li>{@code queue-database} 模块提供 {@code DatabaseQueueDispatcher} 实现</li>
+ *   <li>event 模块提供 {@link ConnectionQueueDispatcher} 实现（经
+ *       {@code QueueConnectionManager} 按队列名解析 connection，支持多连接）</li>
  *   <li>业务方也可自定义实现，通过 Spring bean 注入自动生效</li>
  * </ul>
  */

@@ -1,44 +1,36 @@
 # queue-database
 
-队列模块，对齐 Laravel `Illuminate\Queue`。支持 **database** 与 **redis** 两种驱动，将任务持久化存储，支持多实例消费、延迟执行、重试机制与失败队列（`failed_jobs`），用于事件监听器的异步队列处理。
+数据库队列驱动，对齐 Laravel `Illuminate\Queue` 的 database 连接。将任务持久化到 `jobs` 表，支持多实例消费、延迟执行、重试机制与失败队列（`failed_jobs`），用于事件监听器的异步队列处理。
+
+> **0.1.4 多连接改造**：Redis 队列驱动已拆分为独立模块 **queue-redis**（`com.weacsoft.jaravel.vendor.queue.redis`），本模块只保留 database 驱动；队列分发与工作线程已泛化到 event 模块（`ConnectionQueueDispatcher` / `QueueWorker`），database 与 redis 以连接名注册进 `QueueConnectionManager` 并存，由「队列名 → connection」映射决定任务落到哪个连接。
 
 ## 依赖
 
 - `core` — 基础设施（含 `core.lookup` BeanLookup SPI，监听器 bean 解析经此）
-- `event` — 队列驱动由 `EventDispatcher` 在监听器实现 `ShouldQueue` 时调用
+- `database` — SQL 执行（`JdbcExecutor`）与建表（`Schema`）
 - `jackson-databind` — 任务负载 JSON 序列化
 - `slf4j-api` — 日志
-- `redis`（**optional**）— Redis 驱动按需依赖，未引入时 `RedisQueueDriver` 不装配（严格按需，不回退到 database）
 
 > **Spring 解耦**：本模块主源码零 Spring import（pom 不含
 > `spring-jdbc` / `spring-context` 编译依赖，仅测试态保留 `spring-jdbc`）：
 > `DatabaseQueueDriver` 的 SQL 采用原生 JDBC（沿用 `cache-database` 驱动模板），
-> `DatabaseQueueDispatcher` / `DatabaseQueueWorker` 的监听器 bean 解析经
-> `core.lookup.BeanLookup` SPI；Spring 宿主接线见 `jaravel-springboot` 的
-> `springboot.queuedatabase` 包（`ContextBeanProvider` 适配 `ApplicationContext`）。
+> 监听器 bean 解析经 `core.lookup.BeanLookup` SPI；Spring 宿主接线见 `jaravel-springboot` 的
+> `springboot.queuedatabase` / `springboot.queueconnection` 包（`ContextBeanProvider` 适配 `ApplicationContext`）。
+> 队列分发（`ConnectionQueueDispatcher`）与工作线程（`QueueWorker`）位于 **event** 模块。
 
-## 驱动选择
+## 连接与驱动选择
 
-通过 `jaravel.queue.driver` 选择驱动：
+0.1.4 起队列不再绑定单一驱动：每个驱动以**连接名**注册进 `QueueConnectionManager`（database / redis 可并存），「队列名 → connection」映射决定任务落到哪个连接，未命中映射的队列回落默认连接（对齐 Laravel `config/queue.php`）。
 
-| 驱动 | 实现类 | 依赖 | 失败队列存储 |
-| --- | --- | --- | --- |
-| `sync`（默认） | 内存队列（QueueManager） | 无 | 无 |
-| `database` | `DatabaseQueueDriver` | `DataSource` | `failed_jobs` 表 |
-| `redis` | `RedisQueueDriver` | `RedisManager`（redis） | `jaravel:queue:failed` List |
+本模块提供 `database` 连接；`redis` 连接由 queue-redis 模块提供。
 
-**sync 模式（默认）**：当 `driver=sync`（或完全不配置 `jaravel.queue.driver`）时，不创建任何 `QueueDriver` Bean，`EventDispatcher` 自动降级为内存队列（`QueueManager`），不会创建数据库表，无需额外配置。对齐 Laravel 的 `sync` 队列驱动。
-
-**按需注册（安装 ≠ 启用）**：`redis` 与 `database` 两种持久化驱动均通过 core 的 `OnDriverInUseCondition`
-**严格按需**装配——仅当 `jaravel.queue.driver` 显式取值为 `redis` / `database` 时才创建对应 `QueueDriver` Bean，
-且依然受 `@ConditionalOnBean(RedisManager.class)` / `@ConditionalOnBean(DataSource.class)` 约束。
-不存在「redis 不可用回退 database」逻辑：redis 与 database 各自独立按需装配，sync 始终作为无驱动时的内存回退。
+**按需注册（安装 ≠ 启用）**：`database` 驱动通过 `OnDatabaseQueueDriverCondition` **严格按需**装配——仅当用户显式选用 database（`jaravel.queue.driver=database`、`jaravel.queue.default-connection=database` 或任一 `jaravel.queue.queue-connections.*` 指向 database）且存在 `DataSource` Bean 时才创建。sync 始终作为无驱动时的内存回退（`EventDispatcher` 降级 `QueueManager`，不创建数据库表）。
 
 ## 核心接口
 
 ### QueueDriver
 
-队列驱动接口，对齐 Laravel `Illuminate\Contracts\Queue\Queue`。抽象队列存储后端，含失败队列方法（对齐 `failed_jobs`）。
+队列驱动接口（core 模块），对齐 Laravel `Illuminate\Contracts\Queue\Queue`。抽象队列存储后端，含失败队列方法（对齐 `failed_jobs`）。
 
 ```java
 public interface QueueDriver {
@@ -69,41 +61,15 @@ public interface QueueDriver {
 public class DatabaseQueueDriver implements QueueDriver {
     public DatabaseQueueDriver(DataSource dataSource, String table, long retryAfterSeconds);
     public DatabaseQueueDriver(DataSource dataSource, String table, long retryAfterSeconds, int failedJobRetentionDays);
+    public DatabaseQueueDriver(DataSource dataSource, String table, String failedTable,
+                               long retryAfterSeconds, int failedJobRetentionDays);
     public void purgeOldFailedJobs();  // 清理超过保留天数的失败任务（对齐 queue:prune-failed-jobs）
 }
 ```
 
-### RedisQueueDriver
-
-Redis 队列驱动实现，对齐 Laravel `Illuminate\Queue\RedisQueue`。基于 Redis List / ZSET 实现队列存储。
-
-```java
-public class RedisQueueDriver implements QueueDriver {
-    public RedisQueueDriver(RedisManager redisManager, String connectionName,
-                            long retryAfterSeconds, int failedJobRetentionDays);
-    public void purgeOldFailedJobs();
-}
-```
-
-**Redis 数据结构**：
-
-| 键 | 类型 | 说明 |
-| --- | --- | --- |
-| `jaravel:queue:{queueName}` | List | 就绪队列，LPUSH 入队，RPOP 出队（FIFO） |
-| `jaravel:queue:{queueName}:delayed` | ZSET | 延迟队列，score=到期时间戳 |
-| `jaravel:queue:{queueName}:reserved` | ZSET | 预约队列，score=预约超时时间戳 |
-| `jaravel:queue:failed` | List | 失败队列，LPUSH 入队，最新失败在前 |
-| `jaravel:queue:seq` | String | 任务 ID 序列（INCR） |
-| `jaravel:queue:failed:seq` | String | 失败任务 ID 序列（INCR） |
-| `jaravel:queue:index` | Hash | jobId -> queueName 索引（用于按 jobId 定位队列） |
-
-- Job 以 JSON 字符串存储，包含 `id` / `queue` / `payload` / `attempts` / `reservedAt` / `availableAt` / `createdAt`
-- pop 时迁移到期延迟任务与超时预约任务到就绪队列，RPOP 弹出后 ZADD 到预约队列
-- 多实例：RPOP 原子操作 + ZREM 返回值抢占，确保同一任务只被一个实例获取
-
 ### QueuedJob
 
-队列任务实体，对齐 Laravel `Illuminate\Queue\Jobs\DatabaseJob`。失败任务也包装为本类，此时 `getException()` 携带失败异常信息，`getId()` 为失败任务 ID。
+队列任务实体（core 模块），对齐 Laravel `Illuminate\Queue\Jobs\DatabaseJob`。失败任务也包装为本类，此时 `getException()` 携带失败异常信息，`getId()` 为失败任务 ID。
 
 ```java
 public class QueuedJob {
@@ -118,58 +84,28 @@ public class QueuedJob {
 }
 ```
 
-### DatabaseQueueWorker
-
-队列工作线程，对齐 Laravel `php artisan queue:work`。持续轮询队列，弹出到期任务并执行。适用于任何 `QueueDriver` 实现（database / redis）。
-
-```java
-public class DatabaseQueueWorker {
-    public DatabaseQueueWorker(QueueDriver driver, ApplicationContext applicationContext,
-                               List<String> queues, int maxAttempts, long retryDelayMs,
-                               long pollIntervalMs, int workerThreads);
-    public void start();   // 启动工作线程
-    public void stop();    // 停止工作线程（@PreDestroy）
-}
-```
-
-任务执行失败时：若尝试次数未超过最大重试次数则释放任务并设置重试延迟；**超过则归档到失败队列**（`driver.fail()`，对齐 Laravel `failed_jobs`）。监听器缺失为永久性错误，直接归档到失败队列。
-
-### DatabaseQueueDispatcher
-
-持久化队列分发器，对齐 Laravel `Illuminate\Queue\Queue::push`。实现 event 模块的 `QueueDispatcher` 接口，将 `ShouldQueue` 事件分发到 `QueueDriver`，桥接事件模块与队列模块。
-
-```java
-public class DatabaseQueueDispatcher implements QueueDispatcher {
-    public DatabaseQueueDispatcher(QueueDriver driver, ApplicationContext applicationContext);
-    public void dispatch(String queueName, Object listener, Event event, long delayMs);
-}
-```
-
-由 `EventDispatcher` 通过 `ObjectProvider<QueueDispatcher>` 自动注入，无需手动配置。
+> 队列消费由 event 模块的 `QueueWorker`（后台 Bean）承担，分发由 `ConnectionQueueDispatcher` 承担，均不在本模块。
 
 ## 配置
 
 ```yaml
 jaravel:
   queue:
-    driver: sync                    # sync（默认，内存队列）| database | redis
-    redis-connection: ""            # redis 驱动使用的连接名，空 = 默认连接
-    failed-job-retention-days: 7    # 失败任务保留天数（用于清理过期失败任务）
+    driver: sync                    # 兼容旧键：sync（默认，内存队列）| database | redis
+    default-connection: database   # 默认连接（未写 @QueueName 的队列走它，0.1.4）
+    queue-connections:             # 队列名 -> connection 映射（一对多，0.1.4）
+      log: database
+      mail: redis
+    queues: [default]              # worker 消费的队列名列表
+    max-attempts: 3                # 最大重试次数
+    retry-delay-ms: 1000           # 重试延迟毫秒
+    poll-interval-ms: 1000         # 轮询间隔毫秒
+    worker-threads: 1              # 每队列工作线程数
+    auto-start: false              # 是否自动启动 worker（默认 false）
+    failed-job-retention-days: 7   # 失败任务保留天数
     database:
-      enabled: true                 # 是否启用 database 驱动（默认 true）
-      table: jobs                   # 任务表名
-      # 说明：database 驱动的实际启用由 jaravel.queue.driver=database 决定（见下文自动装配），
-      # 此 enabled 仅作兼容占位，不再控制装配。
-      retry-after: 1800             # 重试超时秒数（30 分钟）
-      max-attempts: 3               # 最大重试次数
-      retry-delay-ms: 1000          # 重试延迟毫秒
-      poll-interval-ms: 1000        # 轮询间隔毫秒
-      worker-threads: 1             # 每队列工作线程数
-      queues:                       # 要消费的队列名列表
-        - default
-        - score
-        - oracle
-      auto-start: false             # 是否自动启动 worker（默认 false）
+      table: jobs                  # 任务表名
+      retry-after: 1800            # 重试超时秒数（30 分钟）
 ```
 
 ### 数据库表结构
@@ -220,22 +156,35 @@ queueDriver.createTable();  // 创建 jobs 和 failed_jobs 表
 
 ## 使用示例
 
-### 启用 Redis 驱动
-
-引入 `redis` 依赖后，设置 `jaravel.queue.driver=redis`：
+### 多连接（database + redis 并存）
 
 ```yaml
 jaravel:
   queue:
-    driver: redis
-    redis-connection: ""        # 使用默认 redis 连接
+    default-connection: database
+    queue-connections:
+      log: database
+      mail: redis
+    redis:
+      connection: ""            # Redis 连接名，空 = RedisManager 默认连接
+      retry-after: 1800
+      failed-job-retention-days: 7
+```
+
+```java
+// 任务上标注队列名，未标注的走默认连接
+@QueueName("log")
+public class LogListener implements EventListener<LogEvent> { ... }
+
+@QueueName("mail")
+public class MailListener implements EventListener<MailEvent> { ... }
 ```
 
 ### 失败任务管理
 
 ```java
 @Autowired
-private QueueDriver queueDriver;
+private DatabaseQueueDriver queueDriver;
 
 // 查看失败任务（最新失败在前，QueuedJob.getException() 携带异常信息）
 List<QueuedJob> failed = queueDriver.getFailedJobs();
@@ -254,7 +203,7 @@ queueDriver.clearFailedJobs();
 
 ```java
 @Autowired
-private QueueDriver queueDriver;
+private DatabaseQueueDriver queueDriver;
 
 public void dispatchAsync(String queueName, Object listener, Object event) {
     Map<String, Object> payload = Map.of(
@@ -270,23 +219,26 @@ public void dispatchAsync(String queueName, Object listener, Object event) {
 
 ## 自动装配
 
-> **说明**：本模块的 driver 层同样不含 Spring（见上方「依赖」节的 Spring 解耦注记）；
+> **说明**：本模块的 driver 层不含 Spring（见上方「依赖」节的 Spring 解耦注记）；
 > 装配条件类 `OnDatabaseQueueDriverCondition` / `OnRedisQueueDriverCondition`
 > 位于 `jaravel-springboot` 的 `springboot.queuedatabase` 包
 > （避免 springboot → queue-database 反向形成循环依赖；条件逻辑不变）。
-> core 的 `QueueDriverRegistrar`（`@RegisterQueueDriver` 扫描器）亦位于该包，为**纯类**，
-> 由 `jaravel-springboot` 的 `QueueDatabaseAutoConfiguration` 的 `SmartInitializingSingleton` 触发扫描。
+> 队列分发与工作线程已泛化到 event 模块（`ConnectionQueueDispatcher` / `QueueWorker`），
+> Spring 接线见 `springboot` 模块的 `queueconnection` / `queuedatabase` 包。
 
 通过 `@AutoConfiguration` 注册，自动配置类在 `META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports` 中声明：
 
+- `QueueConnectionAutoConfiguration`（`vendor.springboot.queueconnection`）：连接管理器 / 注册器 / 分发器 / worker 装配
 - `RedisQueueAutoConfiguration`（先处理）：受 `@Conditional(OnRedisQueueDriverCondition.class)` 约束，仅当
-  `redis` 在类路径、存在 `RedisManager` bean、且 `jaravel.queue.driver=redis` 时注册 `RedisQueueDriver`
+  `redis` 在类路径、存在 `RedisManager` bean、且显式选用 redis（`jaravel.queue.driver=redis` /
+  `default-connection=redis` / 任一 `jaravel.queue.queue-connections.*` 指向 redis）时注册 `RedisQueueDriver`（queue-redis 模块），
+  并在单例就绪后以连接名 `redis` 注册进 `QueueConnectionManager`
 - `QueueDatabaseAutoConfiguration`：受 `@Conditional(OnDatabaseQueueDriverCondition.class)` 约束，仅当
-  `jaravel.queue.driver=database` 且存在 `DataSource` bean 时注册 `DatabaseQueueDriver`、`DatabaseQueueWorker`、`DatabaseQueueDispatcher`
-- 当 `jaravel.queue.driver` 为 `sync`（默认）或完全未配置时，两个驱动条件都不命中，不创建 `QueueDriver` Bean，
-  `EventDispatcher` 使用内存队列（`QueueManager`），不会创建数据库表
+  显式选用 database（`jaravel.queue.driver=database` / `default-connection=database` / 任一 `jaravel.queue.queue-connections.*` 指向 database）
+  且存在 `DataSource` bean 时注册 `DatabaseQueueDriver`，并在单例就绪后以连接名 `database` 注册进 `QueueConnectionManager`
+- database / redis 可并存（多连接）；显式选用任一驱动时都不再命中时，`EventDispatcher` 使用内存队列（`QueueManager`），不会创建数据库表
 
 创建的 bean：
-- `QueueDriver`（`DatabaseQueueDriver` 或 `RedisQueueDriver`）— 队列驱动（`@ConditionalOnMissingBean`）
-- `DatabaseQueueWorker` — 队列工作线程（`@ConditionalOnMissingBean`），由后台 Bean 承担消费。框架**不提供** `artisan queue:work` 命令（与 Laravel 不同）；生产环境设置 `jaravel.queue.database.auto-start=true` 随应用启动 worker，或业务方自行注入 `DatabaseQueueWorker` 调用其启动方法。
-- `DatabaseQueueDispatcher` — 持久化队列分发器（`@ConditionalOnMissingBean(QueueDispatcher.class)`），桥接 event 模块
+- `DatabaseQueueDriver` — 数据库队列驱动（按连接名 `database` 注册进 `QueueConnectionManager`）
+- `QueueWorker`（event 模块）— 多连接队列工作线程，由后台 Bean 承担消费。框架**不提供** `artisan queue:work` 命令（与 Laravel 不同）；生产环境设置 `jaravel.queue.auto-start=true` 随应用启动 worker，或业务方自行注入 `QueueWorker` 调用其启动方法。
+- `ConnectionQueueDispatcher`（event 模块）— 多连接持久化队列分发器（`@ConditionalOnMissingBean(QueueDispatcher.class)`），桥接 event 模块
