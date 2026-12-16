@@ -88,13 +88,51 @@ public class RedisQueueDriver implements QueueDriver {
      * <p>
      * KEYS = [reserved, ready, delayed, index]；ARGV = [旧成员, 新成员, availableAt, 是否延迟, jobId, 索引值]。
      * ZREM 与重新入队必须原子执行：两步之间进程中断会让任务彻底消失。
+     * <p>
+     * <b>仅当 ZREM 命中（成员仍在预约集合）才重新入队</b>：若任务已因超过
+     * {@code retryAfterSeconds} 被超时迁移回就绪队列，此处 ZREM 返回 0，此时
+     * 就绪队列里已有一份合法副本，再入队会造成<b>重复消费</b>——故跳过入队，
+     * 只刷新索引语义不变。
      */
     private static final String RELEASE_SCRIPT =
-            "redis.call('ZREM', KEYS[1], ARGV[1]) "
-            + "if ARGV[4] == '1' then redis.call('ZADD', KEYS[3], ARGV[3], ARGV[2]) "
-            + "else redis.call('LPUSH', KEYS[2], ARGV[2]) end "
+            "local removed = redis.call('ZREM', KEYS[1], ARGV[1]) "
+            + "if removed > 0 then "
+            + "  if ARGV[4] == '1' then redis.call('ZADD', KEYS[3], ARGV[3], ARGV[2]) "
+            + "  else redis.call('LPUSH', KEYS[2], ARGV[2]) end "
+            + "end "
             + "redis.call('HSET', KEYS[4], ARGV[5], ARGV[6]) "
-            + "return 1";
+            + "return removed";
+
+    /**
+     * 原子删除：ZREM 预约成员（未命中则 LREM 就绪队列）+ HDEL 索引在同一脚本内完成。
+     * <p>
+     * KEYS = [reserved, ready, index]；ARGV = [成员, jobId]。
+     * 任务超过 {@code retryAfterSeconds} 被迁回就绪队列后再调用 delete，旧实现
+     * ZREM 落空、就绪队列成员残留 → <b>复活重复消费</b>。现脚本在 ZREM 未命中时
+     * 原子地从就绪队列 LREM 该成员，保证 delete 后任务在任何集合都不复存在。
+     */
+    private static final String DELETE_SCRIPT =
+            "local removed = redis.call('ZREM', KEYS[1], ARGV[1]) "
+            + "if removed == 0 and ARGV[1] ~= '' then redis.call('LREM', KEYS[2], 1, ARGV[1]) end "
+            + "redis.call('HDEL', KEYS[3], ARGV[2]) "
+            + "return removed";
+
+    /**
+     * 原子失败归档：LPUSH 失败队列 + ZREM 预约成员（未命中则 LREM 就绪队列）+ HDEL 索引
+     * 在同一脚本内完成。
+     * <p>
+     * KEYS = [failed, reserved, ready, index]；ARGV = [失败任务 JSON, 成员, jobId]。
+     * 多步分开执行时，「已 LPUSH 未 ZREM/HDEL」的间隙崩溃会让任务滞留预约集合，
+     * {@code retryAfter} 到期后被迁回就绪队列<b>重复执行</b>；任务已超时迁回就绪
+     * 队列后再 fail 同样会留下就绪副本造成重复消费——故 ZREM 未命中时原子 LREM
+     * 就绪队列，并整体原子化。
+     */
+    private static final String FAIL_SCRIPT =
+            "redis.call('LPUSH', KEYS[1], ARGV[1]) "
+            + "local removed = redis.call('ZREM', KEYS[2], ARGV[2]) "
+            + "if removed == 0 and ARGV[2] ~= '' then redis.call('LREM', KEYS[3], 1, ARGV[2]) end "
+            + "redis.call('HDEL', KEYS[4], ARGV[3]) "
+            + "return removed";
 
     /** Redis 管理器，提供命名连接 */
     private final RedisManager redisManager;
@@ -264,13 +302,12 @@ public class RedisQueueDriver implements QueueDriver {
         String queue = parsed[0];
         // 新格式索引里直接带成员 → O(1)；兼容旧格式（只存队列名）时回退到扫描
         String member = parsed[1] != null ? parsed[1] : findReservedMember(queue, jobId);
-        if (member != null) {
-            cmd().zrem(reservedKey(queue), member);
-        } else {
-            logger.warn("[queue-redis] 删除任务：预约集合中未找到成员（可能已被超时迁移）: jobId={}, queue={}",
-                    jobId, queue);
-        }
-        cmd().hdel(indexKey(), Long.toString(jobId));
+        // ZREM 预约成员（未命中则 LREM 就绪队列）+ HDEL 索引在同一脚本内原子完成：
+        // 消除「任务已超时迁回 ready 后 delete 清不掉列表成员 → 复活重复消费」。
+        RedisCommands<String, String> cmd = cmd();
+        cmd.eval(DELETE_SCRIPT, io.lettuce.core.ScriptOutputType.INTEGER,
+                new String[]{reservedKey(queue), readyKey(queue), indexKey()},
+                member == null ? "" : member, Long.toString(jobId));
         logger.debug("[queue-redis] 删除任务: jobId={}, queue={}, o1={}", jobId, queue, parsed[1] != null);
     }
 
@@ -349,15 +386,34 @@ public class RedisQueueDriver implements QueueDriver {
         long now = System.currentTimeMillis();
         long failedId = cmd().incr(failedSeqKey());
         String json = serializeFailedJob(failedId, jobId, queue, payload, attempts, exception, now);
+        // 定位预约集合中的成员：优先用索引里携带的成员（O(1)），旧格式回退扫描。
+        // 找不到也继续：脚本会尝试 LREM 就绪队列副本，保证归档后任务不再可执行。
+        String member = findReservedMemberFromIndex(jobId, queue);
+        // LPUSH 失败队列 + ZREM 预约（未命中则 LREM 就绪）+ HDEL 索引在同一脚本内原子完成，
+        // 消除「fail 中途崩溃 → 任务滞留 reserved → retryAfter 到期重复执行」。
         RedisCommands<String, String> cmd = cmd();
-        cmd.lpush(failedKey(), json);
-        // 从预约队列移除原任务
-        String member = findReservedMember(queue, jobId);
-        if (member != null) {
-            cmd.zrem(reservedKey(queue), member);
-        }
-        cmd.hdel(indexKey(), Long.toString(jobId));
+        cmd.eval(FAIL_SCRIPT, io.lettuce.core.ScriptOutputType.INTEGER,
+                new String[]{failedKey(), reservedKey(queue), readyKey(queue), indexKey()},
+                json, member == null ? "" : member, Long.toString(jobId));
         logger.warn("[queue-redis] 任务归档到失败队列: jobId={}, queue={}, attempts={}", jobId, queue, attempts);
+    }
+
+    /**
+     * 从索引携带的成员定位预约成员（O(1)）；旧格式索引（无成员）回退扫描。
+     *
+     * @param jobId 任务 id
+     * @param queue 队列名（索引缺失时的回退扫描队列）
+     * @return 预约成员 JSON；未找到返回 null
+     */
+    private String findReservedMemberFromIndex(long jobId, String queue) {
+        String raw = cmd().hget(indexKey(), Long.toString(jobId));
+        if (raw != null) {
+            String[] parsed = parseIndexValue(raw);
+            if (parsed[1] != null) {
+                return parsed[1];
+            }
+        }
+        return findReservedMember(queue, jobId);
     }
 
     @Override
