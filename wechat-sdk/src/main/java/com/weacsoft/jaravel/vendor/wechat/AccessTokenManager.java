@@ -2,6 +2,7 @@ package com.weacsoft.jaravel.vendor.wechat;
 
 import com.weacsoft.jaravel.vendor.cache.CacheManager;
 import com.weacsoft.jaravel.vendor.cache.CacheStore;
+import com.weacsoft.jaravel.vendor.cache.store.DefaultCacheStore;
 import com.weacsoft.jaravel.vendor.json.Json;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
@@ -171,6 +172,10 @@ public class AccessTokenManager {
 
     /**
      * 强制刷新 access_token（忽略缓存），对齐 PHP 中 AccessToken 的 rewrite 机制。
+     * <p>
+     * 与 {@link #getToken} 共用同一把 per-appId 刷新锁：强制刷新同样会调用微信 API
+     * 并作废旧 token，若不串行化，与并发的 {@code getToken} 缓存未命中刷新互相竞争，
+     * 会出现「后写入的 token 覆盖先写入的、先发出的请求拿到的 token 已被作废」。
      *
      * @param appId  微信 AppID
      * @param secret 微信 AppSecret
@@ -178,7 +183,10 @@ public class AccessTokenManager {
      */
     public String refreshToken(String appId, String secret) {
         logger.info("[wechat] 强制刷新 AccessToken: appId={}", appId);
-        return fetchAndCacheToken(appId, secret);
+        Object lock = refreshLocks.computeIfAbsent(appId, key -> new Object());
+        synchronized (lock) {
+            return fetchAndCacheToken(appId, secret);
+        }
     }
 
     /**
@@ -196,12 +204,24 @@ public class AccessTokenManager {
     /**
      * 清除所有应用的 access_token 缓存。
      * <p>
-     * <b>注意</b>：此方法调用 {@code flush()} 会清空当前 store 下所有缓存（包括其他模块），
-     * 仅在独立 store 或需要全局重置时使用。
+     * <b>按前缀逐键删除</b>：只清除 {@code wechat:access_token:} 前缀下的键，
+     * <b>不动</b>同一 store 里的会话 / 验证码 / 业务缓存。store 实现为
+     * {@link DefaultCacheStore} 时走 {@code forgetByPrefix}（枚举 + 逐键 forget）；
+     * 其他 {@link CacheStore} 实现无前缀删除能力，回退到 {@code flush()} 并告警
+     * （保持旧语义，但会波及同 store 的其他模块）。
      */
     public void invalidateAllTokens() {
-        cacheStore.flush();
-        logger.info("[wechat] 清除所有 AccessToken 缓存");
+        if (cacheStore instanceof DefaultCacheStore defaultStore) {
+            int removed = defaultStore.forgetByPrefix(CACHE_KEY_PREFIX);
+            logger.info("[wechat] 清除所有 AccessToken 缓存（按前缀逐键删除）: removed={}", removed);
+        } else {
+            // 非 DefaultCacheStore 无前缀删除能力，只能整库清空（会波及同 store 的其他模块）
+            logger.warn("[wechat] 当前 CacheStore（{}）不支持按前缀删除，invalidateAllTokens 回退到 "
+                    + "flush() 整库清空——会同时清除同 store 下的会话/验证码/业务缓存。"
+                    + "建议为 wechat 配置独立 cache store。", cacheStore.getClass().getName());
+            cacheStore.flush();
+            logger.info("[wechat] 清除所有 AccessToken 缓存（整库 flush）");
+        }
     }
 
     /**
