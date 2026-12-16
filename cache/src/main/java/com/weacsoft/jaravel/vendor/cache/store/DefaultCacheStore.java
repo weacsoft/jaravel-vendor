@@ -48,6 +48,62 @@ public class DefaultCacheStore implements CacheStore {
         return prefix.isEmpty() ? key : prefix + ":" + key;
     }
 
+    /**
+     * 按前缀批量删除键（逻辑键，自动加 store 前缀），返回实际删除的条目数。
+     * <p>
+     * 与 {@link #flush()} 的「整库清空」相对：只清除 {@code keyPrefix} 开头的键，
+     * <b>不动</b>同一 store 里的其他模块数据（如 wechat token 清理不应波及会话 /
+     * 验证码 / 业务缓存）。遍历 {@link CacheDriver#allKeys()} 的未过期逻辑键，
+     * 对命中前缀的键逐个 {@code forget}。
+     * <p>
+     * <b>注意</b>：遍历是 O(N)（Redis 驱动为 SCAN 游标扫描），只应用于低频的
+     * 管理 / 清理操作，不要放进热路径。
+     *
+     * @param keyPrefix 逻辑键前缀（如 {@code "wechat:access_token:"}）
+     * @return 实际删除的键数量
+     */
+    public int forgetByPrefix(String keyPrefix) {
+        if (keyPrefix == null || keyPrefix.isEmpty()) {
+            return 0;
+        }
+        int removed = 0;
+        for (String logicalKey : allKeys()) {
+            if (logicalKey.startsWith(keyPrefix) && driver.remove(key(logicalKey))) {
+                removed++;
+            }
+        }
+        return removed;
+    }
+
+    /**
+     * 返回当前 store 下所有未过期的<b>逻辑键</b>（不含 store 前缀），供前缀级
+     * 枚举 / 清理使用（如 {@link #forgetByPrefix(String)}）。
+     * <p>
+     * 委托底层驱动的 {@link CacheDriver#allKeys()} 并剥离 store 前缀。不同驱动语义：
+     * 内存驱动返回全部键；文件驱动遍历缓存目录；Redis 驱动 SCAN 游标扫描（键空间大时
+     * 是 O(N) 遍历）。仅应用于低频的管理 / 清理操作，不要放进热路径。
+     *
+     * @return 未过期逻辑键集合（可能为空，不含已过期键）
+     */
+    private Collection<String> allKeys() {
+        Collection<String> physicalKeys = driver.allKeys();
+        if (physicalKeys == null || physicalKeys.isEmpty()) {
+            return java.util.List.of();
+        }
+        if (prefix.isEmpty()) {
+            return physicalKeys;
+        }
+        String prefixWithSeparator = prefix + ":";
+        java.util.List<String> logicalKeys = new java.util.ArrayList<>(physicalKeys.size());
+        for (String physicalKey : physicalKeys) {
+            if (physicalKey.startsWith(prefixWithSeparator)) {
+                logicalKeys.add(physicalKey.substring(prefixWithSeparator.length()));
+            }
+            // 不带前缀的键属于同驱动下的其他 store，忽略
+        }
+        return logicalKeys;
+    }
+
     @Override
     public boolean put(String key, Object value, long ttlSeconds) {
         return driver.put(key(key), value, ttlSeconds);

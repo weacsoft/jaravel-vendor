@@ -58,6 +58,50 @@ class DefaultCacheStoreTest {
     }
 
     @Test
+    void testForgetByPrefixRemovesOnlyMatchingKeys() {
+        // 无前缀 store：wechat: 前缀只清自己的键，不动其他模块
+        store.put("wechat:access_token:wx1", "t1", 3600);
+        store.put("wechat:access_token:wx2", "t2", 3600);
+        store.put("session:abc", "s", 3600);
+        store.put("captcha:123", "c", 3600);
+
+        int removed = store.forgetByPrefix("wechat:access_token:");
+        assertEquals(2, removed, "应只删除 2 个 wechat token 键");
+        assertFalse(store.has("wechat:access_token:wx1"));
+        assertFalse(store.has("wechat:access_token:wx2"));
+        assertTrue(store.has("session:abc"), "会话键不得被误删");
+        assertTrue(store.has("captcha:123"), "验证码键不得被误删");
+    }
+
+    @Test
+    void testForgetByPrefixWithStorePrefix() {
+        // 带 store 前缀的 store：逻辑键 wechat:access_token:x 实际存为 myapp:wechat:access_token:x
+        DefaultCacheStore prefixed = new DefaultCacheStore(new ArrayCacheDriver(), "myapp");
+        prefixed.put("wechat:access_token:wx1", "t1", 3600);
+        prefixed.put("session:abc", "s", 3600);
+
+        int removed = prefixed.forgetByPrefix("wechat:access_token:");
+        assertEquals(1, removed);
+        assertFalse(prefixed.has("wechat:access_token:wx1"));
+        assertTrue(prefixed.has("session:abc"), "store 前缀隔离下其他键不得被误删");
+    }
+
+    @Test
+    void testForgetByPrefixEmptyOrNullPrefixIsNoop() {
+        store.put("a", 1, 3600);
+        assertEquals(0, store.forgetByPrefix(""));
+        assertEquals(0, store.forgetByPrefix(null));
+        assertTrue(store.has("a"), "空前缀不得删除任何键");
+    }
+
+    @Test
+    void testForgetByPrefixNoMatch() {
+        store.put("other:key", 1, 3600);
+        assertEquals(0, store.forgetByPrefix("wechat:access_token:"));
+        assertTrue(store.has("other:key"));
+    }
+
+    @Test
     void testIncrementAndDecrement() {
         // 键不存在时按 0 起算
         assertEquals(1L, store.increment("counter"));
