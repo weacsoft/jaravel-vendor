@@ -19,7 +19,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * 覆盖三个维度：
  * <ol>
  *   <li><b>扇出完整性</b>：dispatch 一次事件，所有监听器都被触发，一个不漏；</li>
- *   <li><b>队列路由</b>：@QueueName / ShouldQueue 指定不同队列名，互不干扰；</li>
+ *   <li><b>队列路由</b>：ShouldQueue 接口指定 / @QueueName 补位 指定不同队列名，互不干扰；</li>
  *   <li><b>连接映射</b>：不同队列名落到不同 connection（经 QueueConnectionManager + FakeDriver）。</li>
  * </ol>
  */
@@ -49,9 +49,9 @@ class MultiListenerQueueRoutingTest {
 
     // ==================== 监听器桩：三种队列指定方式 ====================
 
-    /** 监听器A：@QueueName 注解指定队列名 */
+    /** 监听器A：实现 ShouldQueue（不重写 queue()）+ @QueueName 补位指定队列名 */
     @QueueName("queue-a")
-    static class AnnotationListener implements Listener<OrderPlaced> {
+    static class AnnotationListener implements Listener<OrderPlaced>, ShouldQueue {
         final CountDownLatch latch;
         static final CopyOnWriteArrayList<String> executed = new CopyOnWriteArrayList<>();
 
@@ -187,7 +187,7 @@ class MultiListenerQueueRoutingTest {
     /**
      * 扇出完整性 + 队列路由：一个事件触发 3 个监听器，各走不同队列。
      * <p>
-     * 监听器A（@QueueName("queue-a")）、监听器B（ShouldQueue queue()="queue-b"）、
+     * 监听器A（ShouldQueue 未重写 queue() + @QueueName("queue-a") 补位）、监听器B（ShouldQueue queue()="queue-b"）、
      * 监听器C（ShouldQueue 动态 "queue-c"）都监听 OrderPlaced 事件。
      * 用 QueueNameRecorder 记录入队队列名，断言三个队列名互不相同且与指定一致。
      */
@@ -222,8 +222,8 @@ class MultiListenerQueueRoutingTest {
         assertEquals(3, queues.stream().distinct().count(),
                 "三个监听器应走三个不同的队列");
 
-        // 与注解/接口返回值一致（@QueueName 优先于 ShouldQueue，但这里没有重叠）
-        assertTrue(queues.contains("queue-a"), "监听器A应入队 queue-a（@QueueName）");
+        // 与接口/注解返回值一致（接口为主：A 未重写 queue()，由 @QueueName 补位；B 接口显式指定）
+        assertTrue(queues.contains("queue-a"), "监听器A应入队 queue-a（ShouldQueue 未重写 queue()，@QueueName 补位）");
         assertTrue(queues.contains("queue-b"), "监听器B应入队 queue-b（ShouldQueue）");
         assertTrue(queues.contains("queue-c"), "监听器C应入队 queue-c（ShouldQueue 动态）");
 
@@ -315,8 +315,9 @@ class MultiListenerQueueRoutingTest {
     }
 
     /**
-     * 混合扇出：同一事件同时有 @QueueName、ShouldQueue、同步（无注解无接口）监听器。
-     * queueEnabled=true 时：@QueueName/ShouldQueue 入队，无注解无接口也入默认队列（S7 门控）。
+     * 混合扇出：同一事件同时有 ShouldQueue+@QueueName 补位、ShouldQueue 显式、无接口监听器。
+     * queueEnabled=true 时：实现 ShouldQueue 的入队（注解补位/接口指定），
+     * 无接口监听器也入默认队列（全局开关兜底）——即使它带 @QueueName 也不会入注解队列。
      */
     @Test
     void mixedFanOutAllListenersDispatched() {
@@ -333,19 +334,34 @@ class MultiListenerQueueRoutingTest {
 
         dispatcher.listen(OrderPlaced.class, new AnnotationListener(latchAnno));
         dispatcher.listen(OrderPlaced.class, new InterfaceListenerB(latchSq));
-        // 同步监听器：无 @QueueName、无 ShouldQueue，但 queueEnabled=true 时入默认队列
-        dispatcher.listen(OrderPlaced.class, (Listener<OrderPlaced>) event -> latchSync.countDown());
+        // 无接口监听器：@QueueName 不补位（注解只对实现接口的监听器生效），
+        // queueEnabled=true 时入默认队列
+        dispatcher.listen(OrderPlaced.class, new AnnotationOnlyListener(latchSync));
 
         dispatcher.dispatch(new OrderPlaced("order-004"));
 
-        // 三个监听器都被分发（@QueueName / ShouldQueue / 默认队列）
+        // 三个监听器都被分发（ShouldQueue+@QueueName 补位 / ShouldQueue 显式 / 默认队列）
         assertEquals(3, recorder.dispatchedQueues.size(),
                 "混合扇出：3 个监听器都应入队");
 
         List<String> queues = new ArrayList<>(recorder.dispatchedQueues);
-        assertTrue(queues.contains("queue-a"), "应包含 @QueueName 指定的 queue-a");
+        assertTrue(queues.contains("queue-a"), "应包含 @QueueName 补位的 queue-a（监听器A 实现 ShouldQueue 未重写 queue()）");
         assertTrue(queues.contains("queue-b"), "应包含 ShouldQueue 指定的 queue-b");
-        // 第三个是默认队列（QueueManager.DEFAULT_QUEUE = "default"）
-        assertTrue(queues.contains("default"), "无注解无接口监听器应入默认队列");
+        // 第三个是默认队列（QueueManager.DEFAULT_QUEUE = "default"），而非 @QueueName 的 queue-x
+        assertTrue(queues.contains("default"), "无接口监听器应入默认队列（@QueueName 不补位）");
+        assertFalse(queues.contains("queue-x"), "无接口监听器的 @QueueName 不应生效");
+    }
+
+    /** 仅 @QueueName、未实现 ShouldQueue 的监听器（混合扇出测试用）：验证注解不补位 */
+    @QueueName("queue-x")
+    static class AnnotationOnlyListener implements Listener<OrderPlaced> {
+        final CountDownLatch latch;
+
+        AnnotationOnlyListener(CountDownLatch latch) { this.latch = latch; }
+
+        @Override
+        public void handle(OrderPlaced event) {
+            latch.countDown();
+        }
     }
 }

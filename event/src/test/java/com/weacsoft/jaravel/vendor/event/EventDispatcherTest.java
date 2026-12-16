@@ -142,11 +142,11 @@ class EventDispatcherTest {
         }
     }
 
-    // ==================== @QueueName 派发优先级 ====================
+    // ==================== 队列门槛与队列名解析（接口为主、注解为辅） ====================
 
-    /** @QueueName 标注的监听器：应异步投递到注解指定队列 */
+    /** 实现 ShouldQueue（不重写 queue()）+ @QueueName 补名的监听器：应异步投递到注解指定队列 */
     @QueueName("log")
-    static class LogLoginListener implements Listener<LoginEvent> {
+    static class LogLoginListener implements Listener<LoginEvent>, ShouldQueue {
         final CountDownLatch latch;
         static final AtomicReference<String> lastThread = new AtomicReference<>();
 
@@ -161,7 +161,7 @@ class EventDispatcherTest {
         }
     }
 
-    /** @QueueName + ShouldQueue 同时标注：@QueueName 优先级更高 */
+    /** ShouldQueue 显式指定队列名 + @QueueName 同时标注：以接口为准 */
     @QueueName("priority-log")
     static class DualAnnotatedListener implements Listener<LoginEvent>, ShouldQueue {
         final CountDownLatch latch;
@@ -237,14 +237,14 @@ class EventDispatcherTest {
 
         assertEquals(1, recorder.dispatchedQueues.size());
         assertEquals("log", recorder.dispatchedQueues.get(0),
-                "@QueueName 监听器应投递到注解指定的队列");
+                "接口未显式指定队列名时，应由 @QueueName 补位投递到注解指定的队列");
         // RecordingDispatcher 只记录不执行监听器：监听器应留在持久化后端，
         // 由 worker 消费，不在 dispatch 线程执行（latch 保持未释放）
         assertEquals(1, latch.getCount(), "持久化分发器接管时 dispatch 线程不应执行监听器");
     }
 
     @Test
-    void testQueueNameTakesPrecedenceOverShouldQueue() {
+    void testShouldQueueTakesPrecedenceOverQueueName() {
         dispatcher.setQueueEnabled(true);
         RecordingDispatcher recorder = new RecordingDispatcher();
         dispatcher.setQueueDispatcher(recorder);
@@ -255,31 +255,32 @@ class EventDispatcherTest {
         dispatcher.dispatch(new LoginEvent("dual-user"));
 
         assertEquals(1, recorder.dispatchedQueues.size());
-        assertEquals("priority-log", recorder.dispatchedQueues.get(0),
-                "@QueueName 应优先于 ShouldQueue");
+        assertEquals("should-queue-name", recorder.dispatchedQueues.get(0),
+                "接口显式指定的队列名应优先于 @QueueName（接口为主、注解为辅）");
     }
 
     @Test
     void testQueueNameFallsBackToMemoryQueueWhenDispatcherUnavailable() throws InterruptedException {
-        // 未设置 QueueDispatcher（或不可用）时，@QueueName 任务降级到内存队列执行。
-        // 注意：需要 queueEnabled=true 才会走 @QueueName 分支（S7 门控）。
+        // 未设置 QueueDispatcher（或不可用）时，队列任务降级到内存队列执行。
+        // 注意：监听器实现 ShouldQueue（接口门槛），queue() 未显式指定、由 @QueueName 补名。
         dispatcher.setQueueEnabled(true);
         CountDownLatch latch = new CountDownLatch(1);
         dispatcher.listen(LoginEvent.class, new LogLoginListener(latch));
 
         dispatcher.dispatch(new LoginEvent("fallback-user"));
 
-        assertTrue(latch.await(5, TimeUnit.SECONDS), "@QueueName 降级内存队列后应仍被执行");
+        assertTrue(latch.await(5, TimeUnit.SECONDS), "降级内存队列后任务应仍被执行");
         assertTrue(LogLoginListener.lastThread.get() != null
                         && LogLoginListener.lastThread.get().startsWith("jaravel-event"),
                 "应在内存队列线程池中执行，实际线程: " + LogLoginListener.lastThread.get());
     }
 
-    // ==================== S7：queueEnabled 门控 @QueueName ====================
+    // ==================== 门槛：未实现 ShouldQueue 不入队 ====================
 
     @Test
-    void testQueueNameListenerRunsSynchronouslyWhenQueueDisabled() {
-        // queueEnabled=false（默认）时，@QueueName 监听器不得入队，应同步执行
+    void testAnnotationOnlyListenerRunsSynchronouslyWhenQueueDisabled() {
+        // 仅标注 @QueueName 而未实现 ShouldQueue：不入队（「不标记不走队列」），
+        // queueEnabled=false（默认）时同步执行
         RecordingDispatcher recorder = new RecordingDispatcher();
         dispatcher.setQueueDispatcher(recorder);
 
@@ -290,7 +291,7 @@ class EventDispatcherTest {
         dispatcher.dispatch(new LoginEvent("disabled-user"));
 
         assertEquals(0, recorder.dispatchedQueues.size(),
-                "queueEnabled=false 时 @QueueName 监听器不应入队");
+                "未实现 ShouldQueue 的监听器不应入队");
         // 同步执行：dispatch 返回时监听器已执行
         assertEquals(0, latch.getCount(), "同步执行应在 dispatch 返回前完成");
         assertNotNull(threadName.get());
@@ -298,7 +299,7 @@ class EventDispatcherTest {
                 "应同步执行（调用线程），实际线程: " + threadName.get());
     }
 
-    /** @QueueName 监听器（S7 门控测试用）：记录执行线程 */
+    /** 仅 @QueueName、未实现 ShouldQueue 的监听器（门槛测试用）：记录执行线程 */
     @QueueName("gate-test")
     static class LoggingListener implements Listener<LoginEvent> {
         final CountDownLatch latch;
@@ -314,6 +315,24 @@ class EventDispatcherTest {
             threadName.set(Thread.currentThread().getName());
             latch.countDown();
         }
+    }
+
+    @Test
+    void testAnnotationOnlyListenerGoesToDefaultQueueWhenQueueEnabled() {
+        // 未实现 ShouldQueue 但全局 queueEnabled=true：入默认队列（保持全局异步语义），
+        // @QueueName 不再补位到注解队列——注解只对实现接口的监听器生效
+        dispatcher.setQueueEnabled(true);
+        RecordingDispatcher recorder = new RecordingDispatcher();
+        dispatcher.setQueueDispatcher(recorder);
+
+        CountDownLatch latch = new CountDownLatch(1);
+        dispatcher.listen(LoginEvent.class, new LoggingListener(latch, new AtomicReference<>()));
+
+        dispatcher.dispatch(new LoginEvent("enabled-user"));
+
+        assertEquals(1, recorder.dispatchedQueues.size());
+        assertEquals(QueueManager.DEFAULT_QUEUE, recorder.dispatchedQueues.get(0),
+                "未实现 ShouldQueue 的监听器在 queueEnabled=true 时应入默认队列，而非 @QueueName 注解队列");
     }
 
     // ==================== S6：持久分发器入队失败 fail-fast ====================

@@ -46,7 +46,7 @@ public QueueDriver redisQueue(RedisManager redis, QueueRedisProperties props) {
 }
 ```
 
-监听器用 `@QueueName("mail")` 指定队列名，任务即落到 `mail -> redis` 映射的连接。
+实现 `ShouldQueue`（队列门槛）的监听器，队列名以接口 `queue()` 为准、接口未显式指定时由 `@QueueName("mail")` 补位，任务即落到 `mail -> redis` 映射的连接。
 
 ## Redis 数据结构
 

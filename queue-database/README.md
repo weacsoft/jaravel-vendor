@@ -92,7 +92,7 @@ public class QueuedJob {
 jaravel:
   queue:
     driver: sync                    # 兼容旧键：sync（默认，内存队列）| database | redis
-    default-connection: database   # 默认连接（未写 @QueueName 的队列走它，0.1.4）
+    default-connection: database   # 默认连接（未指定队列名的队列走它，0.1.4）
     queue-connections:             # 队列名 -> connection 映射（一对多，0.1.4）
       log: database
       mail: redis
@@ -172,12 +172,13 @@ jaravel:
 ```
 
 ```java
-// 任务上标注队列名，未标注的走默认连接
+// 队列门槛：监听器须实现 ShouldQueue 接口才入队（仅标 @QueueName 不实现接口 = 同步执行）
+// 队列名以接口 queue() 为准；接口未显式指定时由 @QueueName 补位
 @QueueName("log")
-public class LogListener implements EventListener<LogEvent> { ... }
+public class LogListener implements Listener<LogEvent>, ShouldQueue { ... }
 
 @QueueName("mail")
-public class MailListener implements EventListener<MailEvent> { ... }
+public class MailListener implements Listener<MailEvent>, ShouldQueue { ... }
 ```
 
 ### 失败任务管理

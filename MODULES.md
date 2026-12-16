@@ -322,7 +322,8 @@ jaravel:
 ```
 
 驱动以连接名 `redis` 注册进 `QueueConnectionManager`，与 `database` 并存；
-`@QueueName("mail")` 的任务经映射落到 redis 连接，未写注解的走默认连接。
+实现 `ShouldQueue`（队列门槛）的监听器，队列名以接口 `queue()` 为准、接口未显式指定时由
+`@QueueName("mail")` 补位，经映射落到 redis 连接；未指定队列名的走默认连接。
 `RedisQueueDriver` 的延迟/重试/失败归档语义与 queue-database 对齐（Lua 原子脚本实现，
 键前缀默认 `jaravel:queue`，见 queue-redis/README.md）。
 
@@ -336,7 +337,7 @@ jaravel:
 | `config/auth.php` providers | `@RegisterProvider` |
 | `config/cache.php` stores | `@RegisterCacheStore` |
 | `config/filesystems.php` disks | `@RegisterDisk` |
-| `config/queue.php` connections | `@RegisterQueueConnection`（队列名→connection 映射：`@QueueName` + `jaravel.queue.queue-connections`） |
+| `config/queue.php` connections | `@RegisterQueueConnection`（队列名→connection 映射：`ShouldQueue` 接口 + `@QueueName` 补位 + `jaravel.queue.queue-connections`） |
 | `config/database.php` connections | `@RegisterConnection` |
 | `Blade::directive()` | `@RegisterDirective` |
 | `Blade::if()` | `@RegisterDirective(condition = true)` |

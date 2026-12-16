@@ -19,7 +19,7 @@ import java.util.Map;
  * <pre>
  * jaravel:
  *   queue:
- *     default-connection: database      # 默认连接（可配置，不写死；未写 @QueueName 的队列走它）
+ *     default-connection: database      # 默认连接（可配置，不写死；未指定队列名的队列走它）
  *     queue-connections:                # 队列名 → connection 映射（一对多）
  *       log: database
  *       mail: redis
@@ -60,8 +60,9 @@ public class QueueProperties {
     // ==================== 连接路由（多连接） ====================
 
     /**
-     * 默认连接名：未建立「队列名 → connection」映射、且任务未标注
-     * {@code @QueueName} 的队列走该连接。<b>可配置，不写死</b>；
+     * 默认连接名：未建立「队列名 → connection」映射、且任务未指定队列名
+     * （实现 {@code ShouldQueue} 的监听器 {@code queue()} 返回默认值且无
+     * {@code @QueueName} 补位）的队列走该连接。<b>可配置，不写死</b>；
      * 为空时由注册顺序决定（首个注册的连接自动成为默认）。
      */
     private String defaultConnection = "";
