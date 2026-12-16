@@ -198,8 +198,35 @@ class EventDispatcherTest {
         }
     }
 
+    /** 入队即抛异常的持久化分发器桩（模拟配置错误/后端故障） */
+    static class FailingDispatcher implements QueueDispatcher {
+        @Override
+        public void dispatch(String queueName, Object listener, Event event, long delayMs) {
+            throw new IllegalStateException("模拟入队失败：connection 未解析");
+        }
+
+        @Override
+        public boolean isAvailable() {
+            return true;
+        }
+    }
+
+    /** 不可用的持久化分发器桩（未配置/后端未就绪，属合法降级路径） */
+    static class UnavailableDispatcher implements QueueDispatcher {
+        @Override
+        public void dispatch(String queueName, Object listener, Event event, long delayMs) {
+            throw new IllegalStateException("不应被调用");
+        }
+
+        @Override
+        public boolean isAvailable() {
+            return false;
+        }
+    }
+
     @Test
     void testQueueNameAnnotationDispatchesToAnnotatedQueue() throws InterruptedException {
+        dispatcher.setQueueEnabled(true);
         RecordingDispatcher recorder = new RecordingDispatcher();
         dispatcher.setQueueDispatcher(recorder);
 
@@ -218,6 +245,7 @@ class EventDispatcherTest {
 
     @Test
     void testQueueNameTakesPrecedenceOverShouldQueue() {
+        dispatcher.setQueueEnabled(true);
         RecordingDispatcher recorder = new RecordingDispatcher();
         dispatcher.setQueueDispatcher(recorder);
 
@@ -233,7 +261,9 @@ class EventDispatcherTest {
 
     @Test
     void testQueueNameFallsBackToMemoryQueueWhenDispatcherUnavailable() throws InterruptedException {
-        // 未设置 QueueDispatcher（或不可用）时，@QueueName 任务降级到内存队列执行
+        // 未设置 QueueDispatcher（或不可用）时，@QueueName 任务降级到内存队列执行。
+        // 注意：需要 queueEnabled=true 才会走 @QueueName 分支（S7 门控）。
+        dispatcher.setQueueEnabled(true);
         CountDownLatch latch = new CountDownLatch(1);
         dispatcher.listen(LoginEvent.class, new LogLoginListener(latch));
 
@@ -243,5 +273,87 @@ class EventDispatcherTest {
         assertTrue(LogLoginListener.lastThread.get() != null
                         && LogLoginListener.lastThread.get().startsWith("jaravel-event"),
                 "应在内存队列线程池中执行，实际线程: " + LogLoginListener.lastThread.get());
+    }
+
+    // ==================== S7：queueEnabled 门控 @QueueName ====================
+
+    @Test
+    void testQueueNameListenerRunsSynchronouslyWhenQueueDisabled() {
+        // queueEnabled=false（默认）时，@QueueName 监听器不得入队，应同步执行
+        RecordingDispatcher recorder = new RecordingDispatcher();
+        dispatcher.setQueueDispatcher(recorder);
+
+        AtomicReference<String> threadName = new AtomicReference<>();
+        CountDownLatch latch = new CountDownLatch(1);
+        dispatcher.listen(LoginEvent.class, new LoggingListener(latch, threadName));
+
+        dispatcher.dispatch(new LoginEvent("disabled-user"));
+
+        assertEquals(0, recorder.dispatchedQueues.size(),
+                "queueEnabled=false 时 @QueueName 监听器不应入队");
+        // 同步执行：dispatch 返回时监听器已执行
+        assertEquals(0, latch.getCount(), "同步执行应在 dispatch 返回前完成");
+        assertNotNull(threadName.get());
+        assertFalse(threadName.get().startsWith("jaravel-event"),
+                "应同步执行（调用线程），实际线程: " + threadName.get());
+    }
+
+    /** @QueueName 监听器（S7 门控测试用）：记录执行线程 */
+    @QueueName("gate-test")
+    static class LoggingListener implements Listener<LoginEvent> {
+        final CountDownLatch latch;
+        final AtomicReference<String> threadName;
+
+        LoggingListener(CountDownLatch latch, AtomicReference<String> threadName) {
+            this.latch = latch;
+            this.threadName = threadName;
+        }
+
+        @Override
+        public void handle(LoginEvent event) {
+            threadName.set(Thread.currentThread().getName());
+            latch.countDown();
+        }
+    }
+
+    // ==================== S6：持久分发器入队失败 fail-fast ====================
+
+    @Test
+    void testEnqueueFailureThrowsByDefault() {
+        // 持久分发器「可用」却入队失败：默认 fail-fast，异常必须向上抛出，
+        // 不得静默降级内存队列（重启丢任务）
+        dispatcher.setQueueEnabled(true);
+        dispatcher.setQueueDispatcher(new FailingDispatcher());
+        CountDownLatch latch = new CountDownLatch(1);
+        dispatcher.listen(LoginEvent.class, new LoggingListener(latch, new AtomicReference<>()));
+
+        IllegalStateException error = assertThrows(IllegalStateException.class,
+                () -> dispatcher.dispatch(new LoginEvent("fail-user")));
+        assertTrue(error.getMessage().contains("入队队列"), "异常信息应说明入队失败");
+    }
+
+    @Test
+    void testEnqueueFailureFallsBackWhenFailFastDisabled() throws InterruptedException {
+        // 显式允许降级（旧行为）：入队失败降级内存队列，任务仍被执行
+        dispatcher.setFailFastOnEnqueueError(false);
+        dispatcher.setQueueEnabled(true);
+        dispatcher.setQueueDispatcher(new FailingDispatcher());
+        CountDownLatch latch = new CountDownLatch(1);
+        dispatcher.listen(LoginEvent.class, new LoggingListener(latch, new AtomicReference<>()));
+
+        assertDoesNotThrow(() -> dispatcher.dispatch(new LoginEvent("fallback-user")));
+        assertTrue(latch.await(5, TimeUnit.SECONDS), "降级内存队列后任务应仍被执行");
+    }
+
+    @Test
+    void testUnavailableDispatcherStillFallsBackWithoutThrowing() throws InterruptedException {
+        // 分发器「不可用」（未配置/未就绪）是合法降级路径，不触发 fail-fast
+        dispatcher.setQueueEnabled(true);
+        dispatcher.setQueueDispatcher(new UnavailableDispatcher());
+        CountDownLatch latch = new CountDownLatch(1);
+        dispatcher.listen(LoginEvent.class, new LoggingListener(latch, new AtomicReference<>()));
+
+        assertDoesNotThrow(() -> dispatcher.dispatch(new LoginEvent("unavailable-user")));
+        assertTrue(latch.await(5, TimeUnit.SECONDS), "不可用分发器降级内存队列后任务应仍被执行");
     }
 }
