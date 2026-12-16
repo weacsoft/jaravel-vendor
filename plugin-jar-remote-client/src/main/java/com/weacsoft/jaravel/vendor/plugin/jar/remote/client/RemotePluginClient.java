@@ -49,9 +49,15 @@ public class RemotePluginClient {
 
     /** 连接缓存：host:port -> Socket */
     private final ConcurrentHashMap<String, Socket> connections = new ConcurrentHashMap<>();
+    /** 每个 host:port 一把锁：帧协议是严格串行的，同一连接上的读写不能并发交错（对照 TcpTransport） */
+    private final ConcurrentHashMap<String, Object> connLocks = new ConcurrentHashMap<>();
 
     /** 默认超时（毫秒） */
     private static final long DEFAULT_TIMEOUT_MS = 30000;
+
+    private Object lockFor(String key) {
+        return connLocks.computeIfAbsent(key, k -> new Object());
+    }
 
     /**
      * 启动远程模式：连接到指定子服务器。
@@ -65,17 +71,19 @@ public class RemotePluginClient {
      */
     public boolean startRemoteMode(String host, int port, String authToken) {
         String key = connKey(host, port);
-        try {
-            Socket socket = createAndHandshake(host, port, authToken);
-            Socket old = connections.put(key, socket);
-            if (old != null) {
-                closeQuietly(old);
+        synchronized (lockFor(key)) {
+            try {
+                Socket socket = createAndHandshake(host, port, authToken);
+                Socket old = connections.put(key, socket);
+                if (old != null) {
+                    closeQuietly(old);
+                }
+                log.info("远程模式已启动: {} -> {}:{}", key, host, port);
+                return true;
+            } catch (Exception e) {
+                log.error("连接子服务器失败: {}:{}", host, port, e);
+                return false;
             }
-            log.info("远程模式已启动: {} -> {}:{}", key, host, port);
-            return true;
-        } catch (Exception e) {
-            log.error("连接子服务器失败: {}:{}", host, port, e);
-            return false;
         }
     }
 
@@ -94,10 +102,12 @@ public class RemotePluginClient {
      */
     public void stopRemoteMode(String host, int port) {
         String key = connKey(host, port);
-        Socket socket = connections.remove(key);
-        if (socket != null) {
-            closeQuietly(socket);
-            log.info("远程模式已停止: {}", key);
+        synchronized (lockFor(key)) {
+            Socket socket = connections.remove(key);
+            if (socket != null) {
+                closeQuietly(socket);
+                log.info("远程模式已停止: {}", key);
+            }
         }
     }
 
@@ -106,7 +116,9 @@ public class RemotePluginClient {
      */
     public void stopAll() {
         for (Map.Entry<String, Socket> entry : connections.entrySet()) {
-            closeQuietly(entry.getValue());
+            synchronized (lockFor(entry.getKey())) {
+                closeQuietly(entry.getValue());
+            }
             log.info("远程模式已停止: {}", entry.getKey());
         }
         connections.clear();
@@ -126,6 +138,10 @@ public class RemotePluginClient {
      * <p>
      * 向指定子服务器发送执行请求，同步等待响应。
      * 若连接未建立，会自动尝试连接（无认证）。
+     * <p>
+     * <b>线程安全（B-2 修复）</b>：同一 host:port 的连接由 {@code connLocks} 的
+     * per-key 锁保护，并发调用串行使用同一 Socket，帧读写不会交错
+     * （对照 {@code TcpTransport} 的做法）。不同 host:port 之间互不阻塞。
      *
      * @param host       子服务器主机地址
      * @param port       子服务器 TCP 端口
@@ -140,31 +156,34 @@ public class RemotePluginClient {
                                            String pluginId, String beanName, String methodName,
                                            List<String> args, List<String> argTypes) {
         String key = connKey(host, port);
-        Socket socket = connections.get(key);
-        // 自动连接（无认证）
-        if (socket == null || socket.isClosed()) {
-            try {
-                socket = createAndHandshake(host, port, null);
-                connections.put(key, socket);
-            } catch (Exception e) {
-                return ExecuteResponse.error(null, "连接子服务器失败: " + e.getMessage());
+        // 同一 host:port 的连接串行使用：帧协议严格串行，并发交错会导致响应错配
+        synchronized (lockFor(key)) {
+            Socket socket = connections.get(key);
+            // 自动连接（无认证）
+            if (socket == null || socket.isClosed()) {
+                try {
+                    socket = createAndHandshake(host, port, null);
+                    connections.put(key, socket);
+                } catch (Exception e) {
+                    return ExecuteResponse.error(null, "连接子服务器失败: " + e.getMessage());
+                }
             }
-        }
-        String requestId = UUID.randomUUID().toString();
-        ExecuteRequest request = new ExecuteRequest(requestId, pluginId, beanName, methodName, args, argTypes);
-        try {
-            return sendRequest(socket, request);
-        } catch (IOException e) {
-            // 连接可能断开，尝试重连一次
-            log.warn("请求失败，尝试重连: {} - {}", key, e.getMessage());
-            connections.remove(key);
-            closeQuietly(socket);
+            String requestId = UUID.randomUUID().toString();
+            ExecuteRequest request = new ExecuteRequest(requestId, pluginId, beanName, methodName, args, argTypes);
             try {
-                socket = createAndHandshake(host, port, null);
-                connections.put(key, socket);
                 return sendRequest(socket, request);
-            } catch (Exception e2) {
-                return ExecuteResponse.error(requestId, "重连后执行失败: " + e2.getMessage());
+            } catch (IOException e) {
+                // 连接可能断开，尝试重连一次
+                log.warn("请求失败，尝试重连: {} - {}", key, e.getMessage());
+                connections.remove(key);
+                closeQuietly(socket);
+                try {
+                    socket = createAndHandshake(host, port, null);
+                    connections.put(key, socket);
+                    return sendRequest(socket, request);
+                } catch (Exception e2) {
+                    return ExecuteResponse.error(requestId, "重连后执行失败: " + e2.getMessage());
+                }
             }
         }
     }

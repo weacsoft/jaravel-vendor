@@ -15,6 +15,8 @@ import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
+import java.io.IOException;
+
 /**
  * 远程插件服务端自动装配。
  * <p>
@@ -93,7 +95,14 @@ public class RemoteServerAutoConfiguration {
                 properties.getNodeId(), properties.isRelayEnabled());
         server.setMaxHops(properties.getMaxHops());
         server.setAllowedMethods(properties.getAllowedBeanNames(), properties.getAllowedMethods());
-        server.start();
+        try {
+            server.start();
+        } catch (IOException e) {
+            // B-3 修复：端口绑定失败不再被吞掉，启动失败必须暴露给容器，
+            // 而不是继续返回一个未启动的 Bean 谎报成功
+            throw new IllegalStateException(
+                    "远程插件服务端启动失败（端口绑定失败）: port=" + properties.getPort(), e);
+        }
         log.info("远程插件服务端已自动启动: port={}, relay={}", properties.getPort(), properties.isRelayEnabled());
         return server;
     }
