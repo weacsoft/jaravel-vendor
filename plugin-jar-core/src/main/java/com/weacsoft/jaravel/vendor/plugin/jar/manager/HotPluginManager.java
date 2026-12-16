@@ -210,6 +210,26 @@ public class HotPluginManager implements Application.HotPluginManagerRef {
     }
 
     /**
+     * 返回共享 ClassLoader（供测试与诊断使用）。
+     * <p>
+     * 未调用 {@link #initSharedClassLoader} 时返回 {@code null}。
+     *
+     * @return 共享 ClassLoader，未初始化返回 {@code null}
+     */
+    public SharedClassLoader getSharedClassLoader() {
+        return sharedClassLoader;
+    }
+
+    /**
+     * 返回核心 JAR 路径（用于使注解类对插件可见）。
+     *
+     * @return 核心 JAR 路径，未设置返回 {@code null}
+     */
+    public Path getCoreJarPath() {
+        return coreJarPath;
+    }
+
+    /**
      * 返回路由注册器。
      *
      * @return 路由注册器
