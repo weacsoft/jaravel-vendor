@@ -45,6 +45,15 @@ public class EventDispatcher implements Dispatcher {
     private QueueDispatcher queueDispatcher;
 
     /**
+     * 持久分发器入队失败时是否 fail-fast（向上抛出），默认 {@code true}。
+     * <p>
+     * 默认 fail-fast：持久队列已配置且「可用」却入队失败，属于配置错误
+     * （连接解析不到、后端写入失败等），静默降级内存队列会让任务悄悄改走进程内
+     * 队列、重启即丢。显式置 {@code false} 可恢复「降级内存队列」的旧行为。
+     */
+    private volatile boolean failFastOnEnqueueError = true;
+
+    /**
      * 无参构造器，内部创建默认 {@link QueueManager}（便于纯同步场景和测试）。
      */
     public EventDispatcher() {
@@ -70,6 +79,16 @@ public class EventDispatcher implements Dispatcher {
         logger.info("[event] 启用持久化队列分发器: {}", queueDispatcher.getClass().getName());
     }
 
+    /**
+     * 设置持久分发器入队失败时的行为。
+     *
+     * @param failFast {@code true}（默认）入队失败向上抛出，让配置错误立即暴露；
+     *                 {@code false} 降级为内存队列（旧行为，任务重启会丢）
+     */
+    public void setFailFastOnEnqueueError(boolean failFast) {
+        this.failFastOnEnqueueError = failFast;
+    }
+
     @Override
     public void listen(Class<? extends Event> eventClass, Listener<? extends Event> listener) {
         listeners.computeIfAbsent(eventClass, key -> new CopyOnWriteArrayList<>()).add(listener);
@@ -86,8 +105,10 @@ public class EventDispatcher implements Dispatcher {
             final Listener<Event> typed = (Listener<Event>) listener;
             final String listenerName = listener.getClass().getName();
             QueueName queueNameAnno = listener.getClass().getAnnotation(QueueName.class);
-            if (queueNameAnno != null) {
-                // @QueueName 优先级最高：投递到注解指定的队列（队列名 → connection 由配置/Provider 注册）
+            if (queueNameAnno != null && queueEnabled) {
+                // @QueueName 优先级最高：投递到注解指定的队列（队列名 → connection 由配置/Provider 注册）。
+                // 受全局开关 queueEnabled 门控：关闭时与无注解监听器一致，同步执行，
+                // 避免「队列功能已关闭」却仍悄悄入内存队列、重启丢任务。
                 dispatchToQueue(queueNameAnno.value(), typed, event, listenerName, 0);
             } else if (listener instanceof ShouldQueue) {
                 // per-listener 队列决策：实现 ShouldQueue 的监听器异步执行
@@ -119,13 +140,20 @@ public class EventDispatcher implements Dispatcher {
      */
     private void dispatchToQueue(String queueName, Listener<Event> listener, Event event,
                                  String listenerName, long delayMs) {
-        // 优先使用持久化队列分发器；入队失败仅记录日志，不中断其余监听器的分发
-        // （持久化队列不可用时由内存队列降级承接，保证事件至少一次投递的语义不变）
         if (queueDispatcher != null && queueDispatcher.isAvailable()) {
             try {
                 queueDispatcher.dispatch(queueName, listener, event, delayMs);
                 return;
             } catch (Exception e) {
+                // fail-fast（默认）：持久队列已配置且「可用」，入队失败说明配置错误
+                // （连接解析不到、后端写入失败等），静默降级内存队列会让任务悄悄改走
+                // 进程内队列、重启即丢——故默认向上抛出，让配置错误立即暴露。
+                // 显式允许降级的宿主可调用 setFailFastOnEnqueueError(false) 恢复旧行为。
+                if (failFastOnEnqueueError) {
+                    throw new IllegalStateException("事件 [" + event.getClass().getSimpleName()
+                            + "] 的监听器 [" + listenerName + "] 入队队列 [" + queueName + "] 失败，"
+                            + "持久队列已配置但分发异常（不静默降级内存队列，避免重启丢任务）", e);
+                }
                 logger.error("事件 [{}] 的监听器 [{}] 入队队列 [{}] 失败，已降级为内存队列",
                         event.getClass().getSimpleName(), listenerName, queueName, e);
             }

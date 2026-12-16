@@ -460,11 +460,16 @@ public class DatabaseQueueDriver implements QueueDriver {
     @Override
     public void fail(long jobId, String queue, String payload, int attempts, String exception) {
         long now = System.currentTimeMillis();
-        jdbc.update(
-                "INSERT INTO " + failedTable + " (queue, payload, exception, attempts, failed_at) VALUES (?, ?, ?, ?, ?)",
-                queue, payload, exception, attempts, now);
-        // 从 jobs 表移除原任务
-        delete(jobId);
+        // 「归档到失败表」与「从 jobs 表移除原任务」必须在同一事务内：
+        // 分开执行时两条语句之间崩溃会出现不一致（失败表有记录但原任务残留，
+        // 或反之），残留任务会被再次消费造成重复执行。
+        jdbc.inTransaction(tx -> {
+            tx.update(
+                    "INSERT INTO " + failedTable + " (queue, payload, exception, attempts, failed_at) VALUES (?, ?, ?, ?, ?)",
+                    queue, payload, exception, attempts, now);
+            tx.update("DELETE FROM " + table + " WHERE id = ?", jobId);
+            return null;
+        });
         logger.warn("[queue-db] 任务归档到失败队列: jobId={}, queue={}, attempts={}", jobId, queue, attempts);
     }
 
@@ -485,27 +490,36 @@ public class DatabaseQueueDriver implements QueueDriver {
 
     @Override
     public void retryFailedJob(long failedJobId) {
-        List<QueuedJob> jobs = jdbc.queryMapped(
-                "SELECT id, queue, payload, exception, attempts, failed_at FROM " + failedTable + " WHERE id = ?",
-                rs -> {
-                    long id = rs.getLong("id");
-                    String queue = rs.getString("queue");
-                    String payloadStr = rs.getString("payload");
-                    String exceptionMsg = rs.getString("exception");
-                    int attempts = rs.getInt("attempts");
-                    long failedAt = rs.getLong("failed_at");
-                    return new QueuedJob(id, queue, payloadStr, attempts, 0, failedAt, failedAt, exceptionMsg);
-                }, failedJobId);
-        if (jobs.isEmpty()) {
+        long now = System.currentTimeMillis();
+        // 「重新入队」与「从失败表移除」必须在同一事务内：分开执行时两条语句之间
+        // 崩溃会出现任务重复入队或失败记录滞留的不一致。
+        Long newJobId = jdbc.inTransaction(tx -> {
+            List<QueuedJob> jobs = tx.queryMapped(
+                    "SELECT id, queue, payload, exception, attempts, failed_at FROM " + failedTable + " WHERE id = ?",
+                    rs -> {
+                        long id = rs.getLong("id");
+                        String queue = rs.getString("queue");
+                        String payloadStr = rs.getString("payload");
+                        String exceptionMsg = rs.getString("exception");
+                        int attempts = rs.getInt("attempts");
+                        long failedAt = rs.getLong("failed_at");
+                        return new QueuedJob(id, queue, payloadStr, attempts, 0, failedAt, failedAt, exceptionMsg);
+                    }, failedJobId);
+            if (jobs.isEmpty()) {
+                return null;
+            }
+            QueuedJob job = jobs.get(0);
+            long inserted = tx.insertReturningKey(
+                    "INSERT INTO " + table + " (queue, payload, attempts, reserved_at, available_at, created_at) VALUES (?, ?, 0, NULL, ?, ?)",
+                    job.getQueue(), job.getPayload(), now, now);
+            tx.update("DELETE FROM " + failedTable + " WHERE id = ?", failedJobId);
+            return inserted;
+        });
+        if (newJobId == null) {
             logger.warn("[queue-db] 重试失败任务不存在: failedJobId={}", failedJobId);
             return;
         }
-        QueuedJob job = jobs.get(0);
-        // 重新推入原队列（重置尝试次数为 0）
-        long newJobId = push(job.getQueue(), job.getPayload());
-        // 从失败队列移除
-        jdbc.update("DELETE FROM " + failedTable + " WHERE id = ?", failedJobId);
-        logger.info("[queue-db] 重试失败任务: failedJobId={}, 新 jobId={}, queue={}", failedJobId, newJobId, job.getQueue());
+        logger.info("[queue-db] 重试失败任务: failedJobId={}, 新 jobId={}", failedJobId, newJobId);
     }
 
     @Override
