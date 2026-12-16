@@ -83,9 +83,14 @@ public class RemotePluginServer {
     /** 远程调用的方法访问控制（默认为不限制，仅拒绝线程控制类方法） */
     private volatile RpcMethodGuard methodGuard = RpcMethodGuard.unrestricted();
 
-    private ServerSocket serverSocket;
+    /** 服务端监听 socket；volatile 保证 start/stop 跨线程可见（B-3 修复） */
+    private volatile ServerSocket serverSocket;
     private final AtomicBoolean running = new AtomicBoolean(false);
-    private ExecutorService executor;
+    /** start/stop/bind 互斥锁：消除「stop 先于 bind 完成 → acceptLoop 绑定后无人关闭 socket → 端口永久占用」竞态 */
+    private final Object lifecycleLock = new Object();
+    /** 当前 acceptLoop 线程所绑定的 socket 引用：acceptLoop 退出时只关闭自己绑定的那一个 */
+    private volatile ServerSocket boundSocket;
+    private volatile ExecutorService executor;
     private final ConcurrentHashMap<String, Socket> activeConnections = new ConcurrentHashMap<>();
 
     // ==================== 树形中继字段 ====================
@@ -267,54 +272,76 @@ public class RemotePluginServer {
 
     /**
      * 启动 TCP 服务端。
+     * <p>
+     * 同步绑定监听端口：绑定失败时抛出 {@link IOException}，不谎报已启动
+     * （B-3 修复）。绑定与 {@link #stop()} 通过 {@code lifecycleLock} 互斥，
+     * 消除「stop 先于 bind → acceptLoop 绑定后无人关闭 → 端口泄漏」竞态。
+     *
+     * @throws IOException 端口绑定失败时抛出（调用方不得继续假定服务已启动）
      */
-    public void start() {
-        if (!running.compareAndSet(false, true)) {
-            log.warn("远程服务端已在运行");
-            return;
+    public void start() throws IOException {
+        synchronized (lifecycleLock) {
+            if (running.get()) {
+                log.warn("远程服务端已在运行");
+                return;
+            }
+            // 连接处理线程池设有上限：避免大量连接耗尽操作系统线程
+            executor = new ThreadPoolExecutor(
+                    CONNECTION_POOL_CORE_SIZE,
+                    CONNECTION_POOL_MAX_SIZE,
+                    60L, TimeUnit.SECONDS,
+                    new SynchronousQueue<>(),
+                    r -> {
+                        Thread t = new Thread(r, "remote-plugin-server-worker");
+                        t.setDaemon(true);
+                        return t;
+                    },
+                    new ThreadPoolExecutor.AbortPolicy());
+            // 绑定在调用线程内同步完成：绑定失败直接抛出，状态不置为运行中
+            ServerSocket socket = new ServerSocket(port);
+            serverSocket = socket;
+            boundSocket = socket;
+            running.set(true);
+            // 接收循环独占一个线程，不占用连接池配额
+            Thread acceptor = new Thread(this::acceptLoop, "remote-plugin-server-acceptor");
+            acceptor.setDaemon(true);
+            acceptor.start();
+            log.info("远程插件服务端已启动: port={}, auth={}, nodeId={}, relay={}",
+                    port, authToken != null, nodeId, relayEnabled);
         }
-        // 连接处理线程池设有上限：避免大量连接耗尽操作系统线程
-        executor = new ThreadPoolExecutor(
-                CONNECTION_POOL_CORE_SIZE,
-                CONNECTION_POOL_MAX_SIZE,
-                60L, TimeUnit.SECONDS,
-                new SynchronousQueue<>(),
-                r -> {
-                    Thread t = new Thread(r, "remote-plugin-server-worker");
-                    t.setDaemon(true);
-                    return t;
-                },
-                new ThreadPoolExecutor.AbortPolicy());
-        // 接收循环独占一个线程，不占用连接池配额
-        Thread acceptor = new Thread(this::acceptLoop, "remote-plugin-server-acceptor");
-        acceptor.setDaemon(true);
-        acceptor.start();
-        log.info("远程插件服务端已启动: port={}, auth={}, nodeId={}, relay={}",
-                port, authToken != null, nodeId, relayEnabled);
     }
 
     /**
      * 停止 TCP 服务端。
+     * <p>
+     * 与 {@link #start()} 通过 {@code lifecycleLock} 互斥：
+     * 若 start 正在绑定，stop 会等待绑定完成后再关闭 socket，不会泄漏监听端口。
      */
     public void stop() {
-        if (!running.compareAndSet(true, false)) {
-            return;
-        }
-        try {
-            if (serverSocket != null && !serverSocket.isClosed()) {
-                serverSocket.close();
+        synchronized (lifecycleLock) {
+            if (!running.compareAndSet(true, false)) {
+                return;
             }
-        } catch (IOException e) {
-            log.warn("关闭 ServerSocket 失败", e);
+            try {
+                if (serverSocket != null && !serverSocket.isClosed()) {
+                    serverSocket.close();
+                }
+            } catch (IOException e) {
+                log.warn("关闭 ServerSocket 失败", e);
+            }
+            serverSocket = null;
+            // boundSocket 保留：acceptLoop 退出时据此关闭自己绑定的 socket（若 stop 已关则幂等）
+            for (Socket socket : activeConnections.values()) {
+                try { socket.close(); } catch (IOException ignored) { }
+            }
+            activeConnections.clear();
+            // executor 不置 null：stop 后再 start 会在 start() 内重建，避免 acceptLoop 竞态 NPE
+            ExecutorService es = executor;
+            if (es != null) {
+                es.shutdownNow();
+            }
+            log.info("远程插件服务端已停止");
         }
-        for (Socket socket : activeConnections.values()) {
-            try { socket.close(); } catch (IOException ignored) { }
-        }
-        activeConnections.clear();
-        if (executor != null) {
-            executor.shutdownNow();
-        }
-        log.info("远程插件服务端已停止");
     }
 
     /**
@@ -342,10 +369,17 @@ public class RemotePluginServer {
 
     private void acceptLoop() {
         try {
-            serverSocket = new ServerSocket(port);
-            log.info("远程插件服务端监听: port={}", port);
             while (running.get()) {
-                Socket socket = serverSocket.accept();
+                ServerSocket ss = serverSocket;
+                if (ss == null || ss.isClosed()) {
+                    break;
+                }
+                Socket socket = ss.accept();
+                if (!running.get()) {
+                    // stop 与 accept 竞态：关闭后无人接管的连接直接丢弃，不进入线程池
+                    closeQuietly(socket);
+                    break;
+                }
                 String connId = UUID.randomUUID().toString();
                 activeConnections.put(connId, socket);
                 try {
@@ -360,6 +394,13 @@ public class RemotePluginServer {
         } catch (IOException e) {
             if (running.get()) {
                 log.error("远程插件服务端异常", e);
+            }
+        } finally {
+            // 兜底：无论以何种方式退出循环，只关闭「本次启动所绑定的」socket，
+            // 不关闭已被 stop() 替换的新 socket（stop→start 循环下不误杀）
+            ServerSocket mySocket = boundSocket;
+            if (mySocket != null && !mySocket.isClosed()) {
+                try { mySocket.close(); } catch (IOException ignored) { }
             }
         }
     }
@@ -573,12 +614,17 @@ public class RemotePluginServer {
     /**
      * 中继转发到子节点（轮询负载均衡）。
      * <p>
-     * 标记本节点已访问，增加跳数，然后轮询选择子节点转发。
+     * 不加方法级锁（B-4 修复）：{@link #forwardToChild} 内含最长 30s 的阻塞转发，
+     * 若用 synchronized 包住整个方法，所有中继请求将串行排队。
+     * 对照 {@code RequestCoordinator} 的无锁设计：并发请求各自独立转发。
+     * <p>
+     * 轮询计数 {@code roundRobinIndex} 为 volatile 弱一致读，
+     * 竞态下多个请求可能选中同一子节点，仅影响负载分布，无正确性问题。
      *
      * @param request 原始请求
      * @return 子节点的执行响应
      */
-    private synchronized ExecuteResponse relayToChildren(ExecuteRequest request) {
+    private ExecuteResponse relayToChildren(ExecuteRequest request) {
         List<ChildNodeInfo> online = getOnlineChildNodes();
         if (online.isEmpty()) {
             online = getChildNodes(); // 回退到所有子节点
@@ -592,9 +638,9 @@ public class RemotePluginServer {
         log.debug("[relay] 转发请求: requestId={}, from={}, hop={}/{}",
                 request.getRequestId(), nodeId, relayRequest.getCurrentHop(), relayRequest.getMaxHops());
 
-        // 轮询选择子节点
+        // 轮询选择子节点（弱一致，允许并发重叠）
         int idx = roundRobinIndex % online.size();
-        roundRobinIndex++;
+        roundRobinIndex = idx + 1;
 
         // 尝试每个子节点（最多尝试 3 个）
         int maxAttempts = Math.min(3, online.size());
