@@ -82,6 +82,136 @@ class AccessTokenManagerTest {
     }
 
     @Test
+    void testInvalidateAllTokensRemovesOnlyWechatKeys() {
+        // wechat token 键 ×2 + 同 store 的会话/验证码/业务键
+        spyStore.put("wechat:access_token:wx123", "t1", 3600);
+        spyStore.put("wechat:access_token:wx456", "t2", 3600);
+        spyStore.put("session:abc", "session_value", 3600);
+        spyStore.put("captcha:123", "captcha_value", 3600);
+        spyStore.put("business:metric", 42, 3600);
+
+        manager.invalidateAllTokens();
+
+        // wechat token 键全部清除
+        assertNull(spyStore.get("wechat:access_token:wx123", String.class),
+                "invalidateAllTokens 应清除 wx123 的 token");
+        assertNull(spyStore.get("wechat:access_token:wx456", String.class),
+                "invalidateAllTokens 应清除 wx456 的 token");
+        // 其他模块的键必须保留（修复前 flush() 会整库清空）
+        assertEquals("session_value", spyStore.get("session:abc"),
+                "会话键不得被 invalidateAllTokens 误删");
+        assertEquals("captcha_value", spyStore.get("captcha:123"),
+                "验证码键不得被 invalidateAllTokens 误删");
+        assertEquals(42, spyStore.get("business:metric"),
+                "业务键不得被 invalidateAllTokens 误删");
+        // 不得再走整库 flush
+        verify(spyStore, never()).flush();
+    }
+
+    @Test
+    void testInvalidateAllTokensOnEmptyStoreIsNoop() {
+        assertDoesNotThrow(() -> manager.invalidateAllTokens(),
+                "空 store 上 invalidateAllTokens 不得抛异常");
+        verify(spyStore, never()).flush();
+    }
+
+    @Test
+    void testRefreshTokenSerializesWithGetToken() throws Exception {
+        // 强制刷新必须与 getToken 的缓存未命中刷新共用同一把 per-appId 锁：
+        // 第一个 HTTP 调用阻塞期间，第二个调用必须等待，不得并发打微信接口
+        // （否则后写入的 token 覆盖先写入的、先发出的请求拿到的 token 已被作废）。
+        java.util.concurrent.CountDownLatch firstCallEntered = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch releaseFirstCall = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicInteger concurrentHttpCalls = new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.atomic.AtomicInteger maxConcurrentHttpCalls = new java.util.concurrent.atomic.AtomicInteger();
+
+        okhttp3.Call blockingCall = mock(okhttp3.Call.class);
+        when(blockingCall.execute()).thenAnswer(invocation -> {
+            int now = concurrentHttpCalls.incrementAndGet();
+            maxConcurrentHttpCalls.accumulateAndGet(now, Math::max);
+            if (now == 1) {
+                // 第一个调用（refreshToken）：占住锁，直到测试放行
+                firstCallEntered.countDown();
+                assertTrue(releaseFirstCall.await(5, java.util.concurrent.TimeUnit.SECONDS),
+                        "测试应在 5 秒内放行第一个调用");
+            }
+            concurrentHttpCalls.decrementAndGet();
+            return wechatResponse(200, "{\"access_token\":\"tok\",\"expires_in\":7200}");
+        });
+        when(mockHttpClient.newCall(any(Request.class))).thenReturn(blockingCall);
+
+        java.util.concurrent.ExecutorService executor =
+                java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            java.util.concurrent.Future<String> refreshFuture =
+                    executor.submit(() -> manager.refreshToken("wx123", "secret"));
+            // 等第一个调用真正进入 HTTP（此刻 refreshToken 持有 per-appId 锁）
+            assertTrue(firstCallEntered.await(5, java.util.concurrent.TimeUnit.SECONDS),
+                    "refreshToken 应发起第一个 HTTP 调用");
+
+            // 第二个调用（getToken，缓存未命中）：必须阻塞等待，直到第一个调用完成
+            java.util.concurrent.Future<String> getFuture =
+                    executor.submit(() -> manager.getToken("wx123", "secret"));
+            // 给第二个调用并发执行的机会：若它没被锁挡住，此刻就会进入 HTTP
+            java.util.concurrent.TimeUnit.MILLISECONDS.sleep(200);
+            assertEquals(1, maxConcurrentHttpCalls.get(),
+                    "getToken 必须等待 refreshToken 释放锁，不得并发请求微信接口");
+
+            // 放行第一个调用，两个调用都应正常完成
+            releaseFirstCall.countDown();
+            assertEquals("tok", refreshFuture.get(5, java.util.concurrent.TimeUnit.SECONDS));
+            assertEquals("tok", getFuture.get(5, java.util.concurrent.TimeUnit.SECONDS));
+            assertEquals(1, maxConcurrentHttpCalls.get(),
+                    "整个过程中任意时刻最多 1 个 HTTP 调用在飞行");
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void testRefreshTokenSerializesConcurrentRefreshes() throws Exception {
+        // 两个 refreshToken 并发：同一 appId 必须串行化（共用同一把锁）
+        java.util.concurrent.CountDownLatch firstCallEntered = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch releaseFirstCall = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicInteger concurrentHttpCalls = new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.atomic.AtomicInteger maxConcurrentHttpCalls = new java.util.concurrent.atomic.AtomicInteger();
+
+        okhttp3.Call blockingCall = mock(okhttp3.Call.class);
+        when(blockingCall.execute()).thenAnswer(invocation -> {
+            int now = concurrentHttpCalls.incrementAndGet();
+            maxConcurrentHttpCalls.accumulateAndGet(now, Math::max);
+            if (now == 1) {
+                firstCallEntered.countDown();
+                assertTrue(releaseFirstCall.await(5, java.util.concurrent.TimeUnit.SECONDS),
+                        "测试应在 5 秒内放行第一个调用");
+            }
+            concurrentHttpCalls.decrementAndGet();
+            return wechatResponse(200, "{\"access_token\":\"tok\",\"expires_in\":7200}");
+        });
+        when(mockHttpClient.newCall(any(Request.class))).thenReturn(blockingCall);
+
+        java.util.concurrent.ExecutorService executor =
+                java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            java.util.concurrent.Future<String> first =
+                    executor.submit(() -> manager.refreshToken("wx123", "secret"));
+            assertTrue(firstCallEntered.await(5, java.util.concurrent.TimeUnit.SECONDS));
+
+            java.util.concurrent.Future<String> second =
+                    executor.submit(() -> manager.refreshToken("wx123", "secret"));
+            java.util.concurrent.TimeUnit.MILLISECONDS.sleep(200);
+            assertEquals(1, maxConcurrentHttpCalls.get(),
+                    "并发 refreshToken 必须被 per-appId 锁串行化");
+
+            releaseFirstCall.countDown();
+            assertEquals("tok", first.get(5, java.util.concurrent.TimeUnit.SECONDS));
+            assertEquals("tok", second.get(5, java.util.concurrent.TimeUnit.SECONDS));
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
     void testApiErrorThrowsException() {
         mockWechatResponse(500, "{}");
         assertThrows(RuntimeException.class, () -> manager.getToken("wx123", "secret"),
@@ -130,17 +260,22 @@ class AccessTokenManagerTest {
     private void mockWechatResponse(int code, String jsonBody) {
         try {
             Call mockCall = mock(Call.class);
-            Response response = new Response.Builder()
-                    .request(new Request.Builder().url("https://api.weixin.qq.com/test").build())
-                    .protocol(Protocol.HTTP_1_1)
-                    .code(code)
-                    .message("OK")
-                    .body(ResponseBody.create(jsonBody, MediaType.parse("application/json")))
-                    .build();
+            Response response = wechatResponse(code, jsonBody);
             when(mockHttpClient.newCall(any(Request.class))).thenReturn(mockCall);
             when(mockCall.execute()).thenReturn(response);
         } catch (Exception e) {
             throw new RuntimeException(e);
         }
+    }
+
+    /** 构造一个微信 API 风格的成功响应（access_token + expires_in） */
+    private static Response wechatResponse(int code, String jsonBody) {
+        return new Response.Builder()
+                .request(new Request.Builder().url("https://api.weixin.qq.com/test").build())
+                .protocol(Protocol.HTTP_1_1)
+                .code(code)
+                .message("OK")
+                .body(ResponseBody.create(jsonBody, MediaType.parse("application/json")))
+                .build();
     }
 }
