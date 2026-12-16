@@ -13,12 +13,14 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * <p>
  * 使用 {@link ConcurrentHashMap} + {@link CopyOnWriteArrayList} 维护事件与监听器的映射，
  * 保证多线程并发注册与分发时的线程安全。分发时采用 per-listener 队列决策：
- * 标注 {@link QueueName} 的监听器投递到注解指定的队列（优先级最高），
- * 实现 {@link ShouldQueue} 的监听器投递到 {@code queue()} 返回的队列，
- * 两者都未命中且全局 {@link #queueEnabled} 开启时投递到默认队列；
- * 以上皆无则同步执行。队列化语义对齐 Laravel 的「队列化事件」。
+ * 实现 {@link ShouldQueue} 接口的监听器是唯一的队列门槛——未实现该接口的监听器
+ * （即使标注 {@link QueueName}）一律同步执行，不入队；
+ * 实现接口的监听器投递到接口指定的队列（接口为主），接口未显式指定队列名时
+ * 由 {@link QueueName} 注解补位（注解为辅）；
+ * 未实现接口的监听器在全局 {@link #queueEnabled} 开启时投递到默认队列。
+ * 队列化语义对齐 Laravel 的「队列化事件」。
  * <p>
- * <b>多队列能力</b>：每个命名队列（由 {@link QueueName} 或 {@link ShouldQueue#queue()} 返回）
+ * <b>多队列能力</b>：每个命名队列（由 {@link ShouldQueue#queue()} 返回或 {@link QueueName} 补位）
  * 拥有独立的线程池，不同队列的监听器互不阻塞。队列大小、重试次数等通过 {@link EventConfig} 配置。
  * <p>
  * <b>重试机制</b>：监听器执行抛出异常时，按 {@code retry.max-attempts} 配置自动重试，
@@ -104,23 +106,30 @@ public class EventDispatcher implements Dispatcher {
         for (Listener<? extends Event> listener : list) {
             final Listener<Event> typed = (Listener<Event>) listener;
             final String listenerName = listener.getClass().getName();
-            QueueName queueNameAnno = listener.getClass().getAnnotation(QueueName.class);
-            if (queueNameAnno != null && queueEnabled) {
-                // @QueueName 优先级最高：投递到注解指定的队列（队列名 → connection 由配置/Provider 注册）。
-                // 受全局开关 queueEnabled 门控：关闭时与无注解监听器一致，同步执行，
-                // 避免「队列功能已关闭」却仍悄悄入内存队列、重启丢任务。
-                dispatchToQueue(queueNameAnno.value(), typed, event, listenerName, 0);
-            } else if (listener instanceof ShouldQueue) {
-                // per-listener 队列决策：实现 ShouldQueue 的监听器异步执行
-                ShouldQueue sq = (ShouldQueue) listener;
+            if (listener instanceof ShouldQueue sq) {
+                // 接口为主：实现 ShouldQueue 的监听器才入队，接口显式指定的队列名优先；
+                // 接口未显式指定（返回默认 "default"）时由 @QueueName 注解补位。
+                // 显式标记的监听器不受 queueEnabled 门控（对齐 Laravel：实现接口即队列化）。
                 final String queueName = sq.queue();
                 final long delay = sq.delay();
-                dispatchToQueue(queueName, typed, event, listenerName, delay);
+                if (!"default".equals(queueName)) {
+                    dispatchToQueue(queueName, typed, event, listenerName, delay);
+                } else {
+                    QueueName queueNameAnno = listener.getClass().getAnnotation(QueueName.class);
+                    if (queueNameAnno != null) {
+                        // 注解为辅：接口未指定队列名，用注解值补位
+                        dispatchToQueue(queueNameAnno.value(), typed, event, listenerName, delay);
+                    } else {
+                        dispatchToQueue(queueName, typed, event, listenerName, delay);
+                    }
+                }
             } else if (queueEnabled) {
-                // 全局开关：未实现 ShouldQueue 但全局开启异步时，也异步执行到默认队列
+                // 全局开关：未实现 ShouldQueue 的监听器不入队；
+                // 全局开启异步时投递到默认队列（保持 queueEnabled 全局异步语义）。
+                // 仅标注 @QueueName 而未实现接口的监听器在此被同步执行（「不标记不走队列」）。
                 dispatchToQueue(QueueManager.DEFAULT_QUEUE, typed, event, listenerName, 0);
             } else {
-                // 同步执行（含重试）
+                // 同步执行（含重试）：未实现 ShouldQueue 且未开启全局异步
                 invokeWithRetry(typed, event, listenerName, QueueManager.DEFAULT_QUEUE);
             }
         }

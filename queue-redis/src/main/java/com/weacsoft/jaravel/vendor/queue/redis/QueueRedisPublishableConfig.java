@@ -47,7 +47,7 @@ public class QueueRedisPublishableConfig implements PublishableConfig {
                  * <pre>
                  * jaravel:
                  *   queue:
-                 *     default-connection: database      # 默认连接（未写 @QueueName 的队列走它）
+                 *     default-connection: database      # 默认连接（未指定队列名的队列走它）
                  *     queue-connections:                # 队列名 -> connection 映射（一对多）
                  *       log: database
                  *       mail: redis

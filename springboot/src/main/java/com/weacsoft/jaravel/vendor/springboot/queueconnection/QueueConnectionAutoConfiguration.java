@@ -49,7 +49,7 @@ import org.springframework.context.annotation.Configuration;
  * <pre>
  * jaravel:
  *   queue:
- *     default-connection: database   # 默认连接（未写 @QueueName 的队列走它）
+ *     default-connection: database   # 默认连接（未指定队列名的队列走它）
  *     queue-connections:             # 队列名 -> connection 映射（一对多）
  *       log: database
  *       mail: redis
@@ -129,8 +129,9 @@ public class QueueConnectionAutoConfiguration {
          * 多连接持久化队列分发器 bean，桥接 event 模块。
          * <p>
          * 实现 {@link QueueDispatcher}，由 {@code EventDispatcher} 通过
-         * {@code ObjectProvider<QueueDispatcher>} 自动注入，把 {@code @QueueName} /
-         * {@code @ShouldQueue} 监听器事件按队列名分发到对应 connection 的驱动。
+         * {@code ObjectProvider<QueueDispatcher>} 自动注入，把实现 {@code ShouldQueue}
+         * 的监听器事件按队列名（接口 {@code queue()} 为准、{@code @QueueName} 补位）
+         * 分发到对应 connection 的驱动。
          */
         @Bean
         @ConditionalOnMissingBean(QueueDispatcher.class)

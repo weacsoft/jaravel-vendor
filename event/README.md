@@ -36,7 +36,7 @@
 | --- | --- | --- |
 | `Event` 基类 | `Event` 接口 | 事件标记接口 |
 | `Listener` | `Listener<T>` 接口 | 监听器接口（函数式） |
-| `ShouldQueue` | `ShouldQueue` 接口 | 标记监听器异步执行，支持 `queue()` 与 `delay()` |
+| `ShouldQueue` | `ShouldQueue` 接口 | 队列门槛：实现才入队，支持 `queue()` 与 `delay()` |
 | `Illuminate\Events\Dispatcher` | `Dispatcher` / `EventDispatcher` | 事件调度器，同步/异步分发 |
 | 队列配置 | `QueueManager` | 每队列独立线程池，可配置大小与重试 |
 | 持久化队列 | `QueueDispatcher` | 持久化队列分发器接口，可用时优先于内存队列（如数据库队列） |
@@ -46,10 +46,11 @@
 
 ### 核心机制
 
-- **per-listener 队列决策**：实现了 `ShouldQueue` 的监听器异步执行，`queue()` 指定队列名，`delay()` 指定延迟毫秒数
+- **per-listener 队列决策**：实现 `ShouldQueue` 的监听器才入队（队列门槛），`queue()` 指定队列名，`delay()` 指定延迟毫秒数
+- **接口为主、注解为辅**：队列名以接口 `queue()` 为准；接口未显式指定（返回默认 `"default"`）时由 `@QueueName` 注解补位；仅标注 `@QueueName` 而未实现接口的监听器不入队
 - **多队列能力**：每个命名队列拥有独立的线程池，不同队列的监听器互不阻塞
 - **重试机制**：监听器执行抛出异常时，按配置自动重试（可配置最大重试次数与重试间隔）
-- **全局开关**：`queueEnabled` 对未实现 `ShouldQueue` 的监听器生效，但 per-listener 的 `ShouldQueue` 决策优先
+- **全局开关**：`queueEnabled` 只对**未实现 `ShouldQueue`** 的监听器生效（开启入默认队列、关闭同步执行）；实现接口的监听器是显式标记，不受此开关门控
 
 ---
 
@@ -154,7 +155,14 @@ EventFacade.listen(UserRegisteredEvent.class, event -> {
 
 `com.weacsoft.jaravel.vendor.event.ShouldQueue`
 
-对齐 Laravel 的 `ShouldQueue`。实现此接口的监听器将被异步分发到 `QueueManager` 管理的命名队列中执行，未实现的将同步执行。
+对齐 Laravel 的 `ShouldQueue`。**本接口是唯一的队列门槛**：实现此接口的监听器才会被异步分发到 `QueueManager` 管理的命名队列中执行（不受全局 `queueEnabled` 门控），未实现的监听器一律同步执行——即使标注了 `@QueueName` 注解也不入队（「不标记不走队列」）。
+
+### 队列名解析（接口为主、注解为辅）
+
+- 接口 `queue()` 返回非默认值（非 `"default"`）→ **以接口为准**；
+- 接口未显式指定（返回默认 `"default"`）且类上有 `@QueueName` → 用注解值**补位**；
+- 都没有 → 用 `"default"`。
+- `delay` 仅由接口 `delay()` 提供（注解无延迟语义）。
 
 ### 方法文档
 
@@ -220,10 +228,13 @@ dispatch(event)
     ▼
 遍历该事件类型的所有监听器
     │
-    ├── 监听器实现 ShouldQueue？
-    │       ├── 是 -> 异步分发到 queue() 指定的队列，支持 delay() 延迟
+    ├── 监听器实现 ShouldQueue？（队列门槛）
+    │       ├── 是 -> 异步分发：
+    │       │         queue() 非默认值 -> 用接口队列名（接口为主）
+    │       │         queue() 默认 + 有 @QueueName -> 用注解补位
+    │       │         都没有 -> "default"；支持 delay() 延迟
     │       └── 否 -> 检查全局 queueEnabled 开关
-    │               ├── true  -> 异步分发到 default 队列
+    │               ├── true  -> 异步分发到 default 队列（@QueueName 不补位）
     │               └── false -> 同步执行（含重试）
     │
     ▼
@@ -361,13 +372,13 @@ queueManager.schedule("email", () -> sendEmail(), 5000);
 ```
 EventDispatcher.dispatch(event)
     │
-    ├── 监听器实现 ShouldQueue？
-    │       ├── 是 -> 异步分发
+    ├── 监听器实现 ShouldQueue？（队列门槛）
+    │       ├── 是 -> 异步分发（队列名以接口 queue() 为准、@QueueName 补位）
     │       │       ├── QueueDispatcher 可用？ -> queueDispatcher.dispatch(queue, listener, event, delay)
     │       │       │                             （持久化到数据库/Redis，多实例消费）
     │       │       └── 不可用 -> queueManager.submit/schedule(queue, task, delay)
     │       │                     （内存队列，进程内执行）
-    │       └── 否 -> 同步执行（含重试）
+    │       └── 否 -> 检查全局 queueEnabled：开启入默认队列，否则同步执行（含重试）
 ```
 
 ### 实现方
@@ -537,7 +548,7 @@ public class UserRegisteredEvent implements Event {
 
 ### 15.2 LogRegistrationListener —— 同步监听器
 
-未实现 `ShouldQueue`，因此会被**同步执行**，对齐 Laravel 中普通的同步监听器。
+未实现 `ShouldQueue`（队列门槛），因此会被**同步执行**，对齐 Laravel 中普通的同步监听器。即使给它标注 `@QueueName` 也不会入队——注解只对实现接口的监听器补位队列名。
 
 ```java
 public class LogRegistrationListener implements Listener<UserRegisteredEvent> {
@@ -550,7 +561,7 @@ public class LogRegistrationListener implements Listener<UserRegisteredEvent> {
 
 ### 15.3 SendWelcomeEmailListener —— 异步监听器
 
-实现 `ShouldQueue`，因此会被**异步分发**到 `"email"` 队列执行，对齐 Laravel 中实现 `ShouldQueue` 的队列化监听器。
+实现 `ShouldQueue`（队列门槛），因此会被**异步分发**到 `"email"` 队列执行，对齐 Laravel 中实现 `ShouldQueue` 的队列化监听器。队列名以接口 `queue()` 为准；若接口未重写 `queue()`，可用 `@QueueName` 补位。
 
 ```java
 public class SendWelcomeEmailListener implements Listener<UserRegisteredEvent>, ShouldQueue {
@@ -627,7 +638,7 @@ jaravel:
 
 ### 配置说明
 
-- `queue-enabled` 是全局开关，对**未实现 `ShouldQueue`** 的监听器生效。实现 `ShouldQueue` 的监听器始终异步执行，不受此开关影响。
+- `queue-enabled` 是全局开关，**只对未实现 `ShouldQueue`** 的监听器生效（开启入默认队列、关闭同步执行）。实现 `ShouldQueue` 的监听器是显式标记，始终异步执行，不受此开关影响。
 - `queue.default.pool-size` 未配置时使用 `Runtime.getRuntime().availableProcessors()`（CPU 核心数）。
 - `queue.<name>.pool-size` 中 `<name>` 对应 `ShouldQueue.queue()` 返回值，如 `email`、`sms` 等。
 - `retry.max-attempts` 不含首次执行，即总执行次数 = 1 + max-attempts。
