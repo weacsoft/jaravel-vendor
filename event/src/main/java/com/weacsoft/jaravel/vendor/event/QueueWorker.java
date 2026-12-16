@@ -77,8 +77,11 @@ public class QueueWorker {
      */
     private final Semaphore inFlight;
 
-    /** 工作线程 */
-    private final Map<String, Thread> workerThreads = new ConcurrentHashMap<>();
+    /** 每队列工作线程数（构造参数 {@code workerThreads}），start 时按此数量启动轮询线程 */
+    private final int workerThreads;
+
+    /** 工作线程（队列名 → 该队列的轮询线程列表，每队列 {@code workerThreads} 个） */
+    private final Map<String, List<Thread>> workerThreadsByQueue = new ConcurrentHashMap<>();
 
     /** 是否正在运行 */
     private volatile boolean running = false;
@@ -103,7 +106,8 @@ public class QueueWorker {
         this.maxAttempts = maxAttempts;
         this.retryDelayMs = retryDelayMs;
         this.pollIntervalMs = pollIntervalMs;
-        int capacity = Math.max(1, queues.size() * workerThreads);
+        this.workerThreads = Math.max(1, workerThreads);
+        int capacity = Math.max(1, queues.size() * this.workerThreads);
         // 背压：有界队列 + 许可（inFlight）双重约束，避免无界 pop 导致任务提前 reserve、
         // 内存随提交线性增长。
         this.executor = new ThreadPoolExecutor(
@@ -121,6 +125,9 @@ public class QueueWorker {
 
     /**
      * 启动工作线程。
+     * <p>
+     * 每个队列启动 {@code workerThreads} 个轮询线程（与配置语义一致）：多个轮询线程
+     * 并发 pop，配合共享的 {@link #inFlight} 背压许可与执行线程池，提升单队列吞吐。
      */
     public void start() {
         if (running) {
@@ -128,12 +135,16 @@ public class QueueWorker {
         }
         running = true;
         for (String queue : queues) {
-            Thread worker = new Thread(() -> workLoop(queue), "jaravel-queue-" + queue);
-            worker.setDaemon(true);
-            worker.start();
-            workerThreads.put(queue, worker);
+            List<Thread> threads = new java.util.ArrayList<>(workerThreads);
+            for (int i = 0; i < workerThreads; i++) {
+                Thread worker = new Thread(() -> workLoop(queue), "jaravel-queue-" + queue + "-" + i);
+                worker.setDaemon(true);
+                worker.start();
+                threads.add(worker);
+            }
+            workerThreadsByQueue.put(queue, threads);
         }
-        logger.info("[queue-worker] 启动 {} 个队列工作线程: queues={}", queues.size(), queues);
+        logger.info("[queue-worker] 启动工作线程: queues={}, 每队列线程数={}", queues, workerThreads);
     }
 
     /**
@@ -295,8 +306,10 @@ public class QueueWorker {
         logger.info("[queue-worker] 正在停止...");
         running = false;
         // 中断工作线程
-        for (Thread t : workerThreads.values()) {
-            t.interrupt();
+        for (List<Thread> threads : workerThreadsByQueue.values()) {
+            for (Thread t : threads) {
+                t.interrupt();
+            }
         }
         // 关闭线程池
         executor.shutdown();

@@ -18,11 +18,13 @@ import java.lang.annotation.Target;
  * <h3>派发优先级</h3>
  * {@link EventDispatcher} 按以下优先级决策监听器的执行方式：
  * <ol>
- *   <li>标注 {@code @QueueName} → 异步投递到注解指定的队列（<b>优先级最高</b>）；</li>
- *   <li>实现 {@link ShouldQueue} → 异步投递到 {@code queue()} 返回的队列；</li>
+ *   <li>标注 {@code @QueueName} 且全局 {@code queueEnabled} 开启 → 异步投递到注解指定的队列（<b>优先级最高</b>）；</li>
+ *   <li>实现 {@link ShouldQueue} → 异步投递到 {@code queue()} 返回的队列（显式标记，不受 {@code queueEnabled} 门控）；</li>
  *   <li>全局 {@code queueEnabled} → 异步投递到默认队列；</li>
  *   <li>否则 → 同步执行。</li>
  * </ol>
+ * <b>注意</b>：全局 {@code queueEnabled} 关闭时，{@code @QueueName} 监听器不投递队列，
+ * 与无注解监听器一致同步执行——队列功能整体关闭后不再悄悄入队。
  *
  * <h3>使用示例</h3>
  * <pre>
