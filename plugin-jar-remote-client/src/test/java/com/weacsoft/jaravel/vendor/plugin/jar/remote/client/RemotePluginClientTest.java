@@ -60,6 +60,18 @@ class RemotePluginClientTest {
     }
 
     @Test
+    void handshakeBodyEscapesSpecialCharactersInAuthToken() {
+        String token = "a\"b\\c\n";
+        Map<String, Object> parsed = Json.parseToMap(RemotePluginClient.buildHandshakeBody(token));
+        assertEquals(token, parsed.get("authToken"));
+    }
+
+    @Test
+    void handshakeBodyWithoutTokenIsEmptyObject() {
+        assertEquals("{}", RemotePluginClient.buildHandshakeBody(null));
+    }
+
+    @Test
     void concurrentExecuteRemotelyOnSameConnectionStaysFrameAligned() throws Exception {
         int threads = 4;
         int perThread = 25;

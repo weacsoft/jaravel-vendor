@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
@@ -124,6 +125,18 @@ class HotPluginManagerTest {
         assertNull(manager.getPlugin(id));
         // 卸载应触发持久化删除
         verify(persistence).delete(id);
+    }
+
+    @Test
+    void uninstallPluginAbortsWhenDisableFails() {
+        String id = manager.registerPluginFromBytes(new byte[]{1}, "mem-uninstall-fail");
+        // 让 disablePlugin 的 integration 回调抛异常，从而走到 catch 返回 false
+        doThrow(new RuntimeException("integration down")).when(integration).onPluginDisabled(id);
+
+        assertFalse(manager.uninstallPlugin(id), "禁用失败时必须中止卸载");
+        assertNotNull(manager.getPlugin(id), "禁用失败时插件应仍在注册表");
+        // 禁用失败时不得删除元数据
+        verify(persistence, never()).delete(id);
     }
 
     @Test

@@ -517,7 +517,12 @@ public class HotPluginManager implements Application.HotPluginManagerRef {
     public boolean uninstallPlugin(String pluginId) {
         lock.writeLock().lock();
         try {
-            disablePlugin(pluginId);
+            // 仅对已加载插件执行禁用；禁用失败时必须中止卸载，
+            // 否则会留下未关闭的 ClassLoader / 未注销的 Bean，却把元数据删掉（重启后状态不一致）
+            if (plugins.containsKey(pluginId) && !disablePlugin(pluginId)) {
+                log.warn("卸载中止：禁用插件失败: {}", pluginId);
+                return false;
+            }
             plugins.remove(pluginId);
             persistence.delete(pluginId);
             log.info("卸载插件: {}", pluginId);

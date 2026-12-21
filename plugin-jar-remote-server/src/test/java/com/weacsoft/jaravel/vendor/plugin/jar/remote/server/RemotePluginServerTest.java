@@ -3,6 +3,7 @@ package com.weacsoft.jaravel.vendor.plugin.jar.remote.server;
 import com.weacsoft.jaravel.vendor.plugin.jar.remote.protocol.ExecuteRequest;
 import com.weacsoft.jaravel.vendor.plugin.jar.remote.protocol.ExecuteResponse;
 import com.weacsoft.jaravel.vendor.plugin.jar.remote.spi.BeanResolver;
+import com.weacsoft.jaravel.vendor.json.Json;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -10,6 +11,7 @@ import java.io.IOException;
 import java.lang.reflect.Method;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -39,6 +41,19 @@ class RemotePluginServerTest {
         if (server != null) {
             server.stop();
         }
+    }
+
+    @Test
+    void childHandshakeBodyEscapesSpecialCharactersInAuthToken() {
+        String token = "a\"b\\c\n";
+        Map<String, Object> parsed = Json.parseToMap(RemotePluginServer.buildHandshakeBody(token));
+        assertEquals(token, parsed.get("authToken"));
+    }
+
+    @Test
+    void childHandshakeBodyWithoutTokenIsEmptyObject() {
+        assertEquals("{}", RemotePluginServer.buildHandshakeBody(null));
+        assertEquals("{}", RemotePluginServer.buildHandshakeBody(""));
     }
 
     // ==================== B-3：start/stop 生命周期与绑定失败 ====================

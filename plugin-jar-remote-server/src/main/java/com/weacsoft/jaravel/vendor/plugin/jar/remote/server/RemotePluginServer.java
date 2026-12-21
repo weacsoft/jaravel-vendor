@@ -15,6 +15,7 @@ import java.io.OutputStream;
 import java.lang.reflect.Method;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.util.Collections;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -681,9 +682,7 @@ public class RemotePluginServer {
             OutputStream out = socket.getOutputStream();
 
             // 握手
-            String handshakeBody = child.authToken != null && !child.authToken.isEmpty()
-                    ? "{\"authToken\":\"" + child.authToken + "\"}"
-                    : "{}";
+            String handshakeBody = buildHandshakeBody(child.authToken);
             out.write(ProtocolCodec.encodeFrame(RemoteProtocol.MSG_HANDSHAKE, handshakeBody));
             out.flush();
 
@@ -715,6 +714,13 @@ public class RemotePluginServer {
             }
             return ExecuteResponse.error(request.getRequestId(), "未知响应类型: " + msgType);
         }
+    }
+
+    /** 构造转发握手 JSON；用 JSON 序列化而非字符串拼接，避免 token 含引号/反斜杠时破坏报文。 */
+    static String buildHandshakeBody(String authToken) {
+        return authToken != null && !authToken.isEmpty()
+                ? Json.stringify(Collections.singletonMap("authToken", authToken))
+                : "{}";
     }
 
     /** 已就「方法名存在多个重载且未提供参数类型」告警过的方法（避免重复刷日志） */

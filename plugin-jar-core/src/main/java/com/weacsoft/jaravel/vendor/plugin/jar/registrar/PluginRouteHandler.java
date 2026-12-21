@@ -2,6 +2,7 @@ package com.weacsoft.jaravel.vendor.plugin.jar.registrar;
 
 import com.weacsoft.jaravel.vendor.plugin.jar.integration.PluginIntegration;
 import com.weacsoft.jaravel.vendor.plugin.jar.model.RouteInfo;
+import com.weacsoft.jaravel.vendor.json.Json;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
@@ -319,7 +320,15 @@ public class PluginRouteHandler {
             return Float.parseFloat(strValue);
         }
         if (type == Boolean.class || type == boolean.class) {
-            return Boolean.parseBoolean(strValue);
+            // Boolean.parseBoolean 对任何非 "true" 的字符串静默返回 false，
+            // 会把 "yes"/"typo" 之类的非法输入伪装成 false，必须显式报错
+            if ("true".equalsIgnoreCase(strValue)) {
+                return Boolean.TRUE;
+            }
+            if ("false".equalsIgnoreCase(strValue)) {
+                return Boolean.FALSE;
+            }
+            throw new IllegalArgumentException("布尔参数值非法（应为 true 或 false）: " + strValue);
         }
         if (type == Short.class || type == short.class) {
             return Short.parseShort(strValue);
@@ -341,7 +350,15 @@ public class PluginRouteHandler {
                 }
             }
         }
-        return strValue;
+        // 复杂类型（POJO / Date 等）不能兜底返回 String —— 那会让 Method.invoke
+        // 抛 IllegalArgumentException 并被包装成无意义的 500。先尝试 JSON 反序列化，
+        // 失败则给出明确的类型与值信息。
+        try {
+            return Json.parse(strValue, type);
+        } catch (Exception e) {
+            throw new IllegalArgumentException("无法将请求参数转换为目标类型: type="
+                    + type.getName() + ", value=" + strValue, e);
+        }
     }
 
     private Object defaultValue(Class<?> type) {
@@ -357,10 +374,21 @@ public class PluginRouteHandler {
     }
 
     private Method findMethod(Class<?> clazz, String methodName) {
+        List<Method> candidates = new ArrayList<>();
         for (Method method : clazz.getDeclaredMethods()) {
-            if (method.getName().equals(methodName)) {
-                return method;
+            if (method.getName().equals(methodName) && !method.isBridge() && !method.isSynthetic()) {
+                candidates.add(method);
             }
+        }
+        if (candidates.size() > 1) {
+            // 按方法名取第一个会随机绑定到某个重载签名，导致参数不匹配、
+            // 返回错误结果或 500。路由表只记录方法名，无法可靠区分重载，
+            // 因此显式失败并要求插件方避免重载，而不是静默误绑。
+            throw new IllegalStateException("插件方法存在重载，无法唯一确定: " + methodName
+                    + "（候选签名数=" + candidates.size() + "）");
+        }
+        if (candidates.size() == 1) {
+            return candidates.get(0);
         }
         // 检查父类
         Class<?> superClass = clazz.getSuperclass();

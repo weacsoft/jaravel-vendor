@@ -12,6 +12,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.Socket;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -222,9 +223,7 @@ public class RemotePluginClient {
         socket.setSoTimeout((int) DEFAULT_TIMEOUT_MS);
         socket.setKeepAlive(true);
         // 握手
-        String handshakeBody = authToken != null
-                ? "{\"authToken\":\"" + authToken + "\"}"
-                : "{}";
+        String handshakeBody = buildHandshakeBody(authToken);
         OutputStream out = socket.getOutputStream();
         out.write(ProtocolCodec.encodeFrame(RemoteProtocol.MSG_HANDSHAKE, handshakeBody));
         out.flush();
@@ -243,6 +242,13 @@ public class RemotePluginClient {
         // 恢复无超时（长连接）
         socket.setSoTimeout(0);
         return socket;
+    }
+
+    /** 构造握手 JSON；用 JSON 序列化而非字符串拼接，避免 token 含引号/反斜杠时破坏报文。 */
+    static String buildHandshakeBody(String authToken) {
+        return authToken != null
+                ? Json.stringify(Collections.singletonMap("authToken", authToken))
+                : "{}";
     }
 
     private String connKey(String host, int port) {
