@@ -1,6 +1,14 @@
 package com.weacsoft.jaravel.vendor.session.redis;
 
+import com.weacsoft.jaravel.vendor.http.controller.request.Request;
+import com.weacsoft.jaravel.vendor.http.controller.request.RequestFactory;
+import com.weacsoft.jaravel.vendor.http.middleware.TrustProxies;
+import jakarta.servlet.http.Cookie;
+import jakarta.servlet.http.HttpServletRequest;
 import org.junit.jupiter.api.Test;
+
+import java.lang.reflect.Proxy;
+import java.util.Collections;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -18,6 +26,58 @@ class RedisSessionStoreTest {
      */
     private RedisSessionStore createStore(String prefix, long lifetimeMinutes, String cookieName) {
         return new RedisSessionStore(null, "session", prefix, lifetimeMinutes, cookieName);
+    }
+
+    /** 构造最小 HttpServletRequest 代理，只提供 Request.setRequest/isSecure/remoteAddr 需要的几个方法 */
+    private static Request request(boolean secure, String remoteAddr, String forwardedProto) {
+        HttpServletRequest raw = (HttpServletRequest) Proxy.newProxyInstance(
+                HttpServletRequest.class.getClassLoader(),
+                new Class<?>[]{HttpServletRequest.class},
+                (proxy, method, args) -> {
+                    switch (method.getName()) {
+                        case "getHeaderNames":
+                        case "getHeaders":
+                            return Collections.emptyEnumeration();
+                        case "getCookies":
+                        case "getSession":
+                            return null;
+                        case "isSecure":
+                            return secure;
+                        case "getRemoteAddr":
+                            return remoteAddr;
+                        case "toString":
+                            return "mockHttpServletRequest";
+                        case "hashCode":
+                            return System.identityHashCode(proxy);
+                        case "equals":
+                            return proxy == args[0];
+                        default:
+                            return null;
+                    }
+                });
+        Request req = new Request();
+        req.setRequest(raw);
+        if (forwardedProto != null) {
+            req.addHeader("X-Forwarded-Proto", forwardedProto);
+        }
+        return req;
+    }
+
+    /** 仅在测试进程中发布受信任代理匹配器（独立子类，避免污染全局 TrustProxies.class 键） */
+    private static void publishTrustedProxy(Request req) {
+        new TrustProxies() {}.handle(req, r -> null);
+    }
+
+    private static Cookie issuedSessionCookie(RedisSessionStore store, Request req) {
+        RequestFactory.setCurrentRequest(req);
+        try {
+            store.setCookie("0123456789abcdef0123456789abcdef");
+            Cookie[] cookies = req.getNewCookies();
+            assertEquals(1, cookies.length);
+            return cookies[0];
+        } finally {
+            RequestFactory.clearCurrentRequest();
+        }
     }
 
     @Test
@@ -52,5 +112,48 @@ class RedisSessionStoreTest {
             assertFalse(RedisSessionStore.isValidSessionId(candidate),
                     "非法 Session ID 必须被拒绝: " + candidate);
         }
+    }
+
+    // ==================== Session Cookie Secure 属性（HTTPS / 受信任代理）====================
+
+    @Test
+    void directHttpsRequestSetsSecureCookie() {
+        RedisSessionStore store = createStore("prefix", 30, "manage_session");
+        Cookie cookie = issuedSessionCookie(store, request(true, "10.0.0.5", null));
+        assertTrue(cookie.getSecure());
+        assertTrue(cookie.isHttpOnly());
+        assertEquals("Lax", cookie.getAttribute("SameSite"));
+    }
+
+    @Test
+    void plainHttpRequestDoesNotSetSecureCookie() {
+        RedisSessionStore store = createStore("prefix", 30, "manage_session");
+        Cookie cookie = issuedSessionCookie(store, request(false, "10.0.0.5", null));
+        assertFalse(cookie.getSecure());
+    }
+
+    @Test
+    void trustedProxyForwardedHttpsSetsSecureCookie() {
+        Request req = request(false, "127.0.0.1", "https, http");
+        publishTrustedProxy(req);
+        RedisSessionStore store = createStore("prefix", 30, "manage_session");
+        assertTrue(issuedSessionCookie(store, req).getSecure());
+    }
+
+    @Test
+    void untrustedForwardedHttpsIsIgnored() {
+        // 伪造 X-Forwarded-Proto 不得让明文 HTTP 会话的 Cookie 变成 Secure（否则登录态丢失）
+        Request req = request(false, "203.0.113.9", "https");
+        assertFalse(TrustProxies.isTrustedRemote(req.remoteAddr()));
+        RedisSessionStore store = createStore("prefix", 30, "manage_session");
+        assertFalse(issuedSessionCookie(store, req).getSecure());
+    }
+
+    @Test
+    void trustedProxyForwardedHttpDoesNotSetSecureCookie() {
+        Request req = request(false, "127.0.0.1", "http");
+        publishTrustedProxy(req);
+        RedisSessionStore store = createStore("prefix", 30, "manage_session");
+        assertFalse(issuedSessionCookie(store, req).getSecure());
     }
 }

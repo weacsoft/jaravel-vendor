@@ -2,6 +2,7 @@ package com.weacsoft.jaravel.vendor.session.redis;
 
 import com.weacsoft.jaravel.vendor.http.controller.request.Request;
 import com.weacsoft.jaravel.vendor.http.controller.request.RequestFactory;
+import com.weacsoft.jaravel.vendor.http.middleware.TrustProxies;
 import com.weacsoft.jaravel.vendor.session.SessionStore;
 import com.weacsoft.jaravel.vendor.json.Json;
 import com.weacsoft.jaravel.vendor.redis.RedisManager;
@@ -100,14 +101,39 @@ public class RedisSessionStore implements SessionStore {
         return UUID.randomUUID().toString().replace("-", "");
     }
 
+    /**
+     * 判断当前请求是否为 HTTPS，用于决定是否给 Session Cookie 加 {@code Secure} 属性。
+     *
+     * <p>直连场景取 {@link Request#isSecure()}；反向代理场景只有直连来源被
+     * {@link TrustProxies} 声明为受信任代理时才采信 {@code X-Forwarded-Proto}，
+     * 避免客户端伪造该头把 Secure 强加给明文 HTTP 会话（浏览器将不再回传 Cookie）。
+     */
+    static boolean isSecureRequest(Request req) {
+        if (req == null) {
+            return false;
+        }
+        if (req.isSecure()) {
+            return true;
+        }
+        String forwarded = req.header("X-Forwarded-Proto");
+        if (forwarded == null || forwarded.isEmpty()
+                || !TrustProxies.isTrustedRemote(req.remoteAddr())) {
+            return false;
+        }
+        return "https".equalsIgnoreCase(forwarded.split(",")[0].trim());
+    }
+
     /** 将 Session ID 写入响应 Cookie */
-    private void setCookie(String sessionId) {
+    void setCookie(String sessionId) {
         Request req = RequestFactory.getCurrentRequest();
         if (req != null) {
             Cookie cookie = new Cookie(cookieName, sessionId);
             cookie.setPath("/");
             cookie.setHttpOnly(true);
             cookie.setMaxAge((int) lifetimeSeconds);
+            if (isSecureRequest(req)) {
+                cookie.setSecure(true);
+            }
             // SameSite=Lax：跨站请求不携带会话 Cookie，降低 CSRF 面（Servlet 6 起支持设置属性）
             cookie.setAttribute("SameSite", "Lax");
             req.addCookie(cookie);
