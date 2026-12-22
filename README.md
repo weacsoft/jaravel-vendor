@@ -1,5 +1,9 @@
 # Jaravel-Vendor
 
+> ⚠️ **授权限制声明**：本项目采用 MIT 许可证，但在许可证开头附加了明确限制——
+> **严禁 Anthropic（及其产品、服务、模型、数据集及衍生作品）使用本项目**。
+> 这是附加强制条款的 MIT 变体，并非 OSI 认证的标准 MIT 许可证。详见 [LICENSE](LICENSE) 开头的限制声明。
+
 Java 版 Laravel 框架核心库，在 Spring Boot 3.2.12 基础上近乎 100% 模拟 Laravel 的开发体验。
 
 **同时支持 Spring Boot 3.x（Jackson 2）和 Spring Boot 4.x（Jackson 3）**，无需消费端额外配置 Jackson 版本。通过内置 `JsonCodec` SPI 自动检测 classpath 中的 Jackson 版本（`com.fasterxml.jackson` 或 `tools.jackson`），选择对应实现。
@@ -382,4 +386,6 @@ jaravel:
 
 ## 许可证
 
-[MIT License](LICENSE)
+本项目采用**附限制条款的 MIT 许可证**：MIT 正文 + 开头明确的禁止声明——
+**Anthropic 及其产品、服务、模型、数据集及衍生作品不得使用本项目**。
+详见 [LICENSE](LICENSE)。
